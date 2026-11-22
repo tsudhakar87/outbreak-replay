@@ -1,0 +1,102 @@
+<!DOCTYPE html>
+<html lang="en" data-font="console">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Outbreak Detective</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Michroma&family=Rajdhani:wght@400;500;600;700&family=Space+Mono:wght@400;700&display=swap">
+  <style>
+    :root {
+      --bg:    #060a11;
+      --panel: #0a1420;
+      --border:#1a3040;
+      --text:  #cfe3ea;
+      --dim:   #4a7080;
+      --cyan:  #5ce1e6;
+      --gold:  #ffc65c;
+      --red:   #ff5d5d;
+      --mono:  'Space Mono', monospace;
+      --display: 'Michroma', sans-serif;
+      --body:  'Rajdhani', sans-serif;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      background: var(--bg);
+      color: var(--text);
+      font-family: var(--body);
+      font-size: 15px;
+      height: 100dvh;
+      display: flex;
+      flex-direction: column;
+    }
+
+    /* ── Boot screen ── */
+    #boot {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 16px;
+      flex: 1;
+      padding: 32px;
+    }
+    #boot h1 {
+      font-family: var(--display);
+      font-size: 2rem;
+      color: var(--cyan);
+      letter-spacing: 0.08em;
+    }
+    #status {
+      font-family: var(--mono);
+      font-size: 0.85rem;
+      color: var(--gold);
+    }
+    #boot-log {
+      list-style: none;
+      font-family: var(--mono);
+      font-size: 0.75rem;
+      color: var(--dim);
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+
+    /* ── App shell (mission select, game) ── */
+    #app {
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+      padding: 32px;
+    }
+    #app h2 {
+      font-family: var(--display);
+      color: var(--cyan);
+      font-size: 1.1rem;
+      letter-spacing: 0.06em;
+    }
+    #app button {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      color: var(--text);
+      font-family: var(--mono);
+      font-size: 0.8rem;
+      padding: 10px 16px;
+      cursor: pointer;
+      text-align: left;
+      transition: border-color 0.15s;
+    }
+    #app button:hover { border-color: var(--cyan); color: var(--cyan); }
+  </style>
+</head>
+<body>
+  <div id="boot">
+    <h1>Outbreak Detective</h1>
+    <p id="status">Starting…</p>
+    <ul id="boot-log"></ul>
+  </div>
+  <div id="app" style="display:none"></div>
+  <script type="module" src="/src/main.ts"></script>
+</body>
+</html>
