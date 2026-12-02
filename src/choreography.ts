@@ -207,6 +207,8 @@ export interface CharacterPose {
   interacting: boolean;
   /** True if seated/resting in a patient bed */
   inBed: boolean;
+  /** Bed orientation (radians) when inBed is true */
+  bedRotY?: number;
   /** True if currently inside the quarantine room */
   quarantined: boolean;
 }
@@ -410,7 +412,7 @@ export function computeWardFrame(
   }
 
   const visited = new Set<number>();
-  const clusterPose = new Map<number, { x: number; z: number; facing: number; inBed: boolean }>();
+  const clusterPose = new Map<number, { x: number; z: number; facing: number; inBed: boolean; bedRotY?: number }>();
 
   for (const startId of adj.keys()) {
     if (visited.has(startId)) continue;
@@ -435,6 +437,7 @@ export function computeWardFrame(
         z: bed.z,
         facing: Math.atan2(bed.visitorX - bed.x, bed.visitorZ - bed.z),
         inBed: true,
+        bedRotY: bed.rotY,
       });
       const visitors = members.filter(id => id !== patId);
       visitors.forEach((vid, idx) => {
@@ -534,19 +537,22 @@ export function computeWardFrame(
         visible: true,
         interacting: true,
         inBed: inCluster.inBed,
+        bedRotY: inCluster.bedRotY,
         quarantined: false,
       });
     } else {
       const home = choreo.homePos.get(p.id) ?? WARD_BOUNDS.entrance;
+      const patBed = p.role === "PAT" ? BEDS[choreo.patientBed.get(p.id) ?? 0] : undefined;
       poses.set(p.id, {
         id: p.id,
         role: p.role,
         x: visible ? home.x : WARD_BOUNDS.entrance.x,
         z: visible ? home.z : WARD_BOUNDS.entrance.z,
-        facing: 0,
+        facing: patBed ? patBed.rotY : 0,
         visible,
         interacting: false,
         inBed: p.role === "PAT",
+        bedRotY: patBed?.rotY,
         quarantined: false,
       });
     }
