@@ -36,6 +36,8 @@ export class WardScene {
 
   private state: GameState | null = null;
   private hoveredId: number | null = null;
+  private sandboxPicking = false;
+  private sandboxTime = 178_000;
   private idleTime = 180_000; // ambient background playback during mission select
 
   onPersonClick: ((id: number) => void) | null = null;
@@ -84,7 +86,7 @@ export class WardScene {
     const sun = new THREE.DirectionalLight(0xffefd2, 1.35);
     sun.position.set(16, 30, 14);
     sun.castShadow = true;
-    sun.shadow.mapSize.set(2048, 2048);
+    sun.shadow.mapSize.set(1024, 1024);
     sun.shadow.camera.near = 6;
     sun.shadow.camera.far = 75;
     sun.shadow.camera.left = -22;
@@ -134,27 +136,49 @@ export class WardScene {
     this._animate();
   }
 
+  /** Enable or disable Custom Patient Zero picking mode on the live 3D ward. */
+  setSandboxPicking(active: boolean, previewT = 178_000): void {
+    this.sandboxPicking = active;
+    this.sandboxTime = previewT;
+    if (active) {
+      this.state = null;
+      this.overlays.clear();
+      const f = computeWardFrame(this.ward, this.choreo, previewT, new Map(), new Set());
+      this.characters.setTargets(f.poses, new Map(), true);
+      this.diorama.setQuarantineActive(false, performance.now() / 1000);
+    } else if (!this.state) {
+      this.overlays.clear();
+      this.pinsEl.innerHTML = "";
+    }
+  }
+
   /** Sync 3D ward to the current GameState (snap=true on mission start or big scrubs). */
   sync(state: GameState | null, snap = false): void {
     this.state = state;
+    if (state) this.sandboxPicking = false;
     if (!state) {
-      this.pinsEl.innerHTML = "";
+      this.overlays.clear();
+      if (!this.sandboxPicking) this.pinsEl.innerHTML = "";
       return;
     }
 
-    // Pin clinically relevant & traced people so they never disappear off-shift
+    // Pin clinically relevant, traced, and Cypher-query-highlighted people
     const pinned = new Set<number>([
       ...state.detected.keys(),
       ...state.swabbed.keys(),
       ...state.quarantined.keys(),
+      ...state.queryHighlights,
       ...(state.traceOverlay ? [state.traceOverlay.anchorId] : []),
       ...(state.traceOverlay?.ribbons.flatMap(r => [r.fromId, r.toId]) ?? []),
     ]);
 
     const frame = computeWardFrame(this.ward, this.choreo, state.viewT, state.quarantined, pinned);
 
-    // Build clinical highlight map
+    // Build clinical + Cypher highlight map
     const highlights = new Map<number, HighlightKind>();
+    for (const id of state.queryHighlights) {
+      highlights.set(id, "query-hit");
+    }
     for (const [id, rec] of state.swabbed) {
       highlights.set(id, rec.status === "clean" ? "clean" : rec.status === "incubating" ? "incubating" : "positive");
     }
@@ -195,10 +219,12 @@ export class WardScene {
     this.lastPerf = now;
     const timeSec = now / 1000;
 
-    // Gentle living diorama background when on mission select
     if (!this.state) {
-      this.idleTime = 178_000 + ((timeSec * 300) % 12_000);
-      const f = computeWardFrame(this.ward, this.choreo, this.idleTime, new Map(), new Set());
+      const tShow = this.sandboxPicking
+        ? this.sandboxTime
+        : 178_000 + ((timeSec * 300) % 12_000);
+      this.idleTime = tShow;
+      const f = computeWardFrame(this.ward, this.choreo, tShow, new Map(), new Set());
       this.characters.setTargets(f.poses, new Map(), false);
       this.diorama.setQuarantineActive(false, timeSec);
     } else {
@@ -211,8 +237,8 @@ export class WardScene {
     this.controls.update();
     this.renderer.render(this.scene, this.camera);
 
+    const rect = this.renderer.domElement.getBoundingClientRect();
     if (this.state) {
-      const rect = this.renderer.domElement.getBoundingClientRect();
       this.overlays.renderLabels(
         this.pinsEl,
         this.camera,
@@ -224,6 +250,27 @@ export class WardScene {
         this.diorama.quarantineCenter,
         this.hoveredId,
       );
+    } else if (this.sandboxPicking) {
+      if (this.hoveredId !== null) {
+        const wp = this.characters.getWorldPos(this.hoveredId, 2.2);
+        const person = this.ward.byId.get(this.hoveredId);
+        if (wp && person) {
+          const p = wp.clone().project(this.camera);
+          if (p.z <= 1) {
+            const x = Math.round((p.x * 0.5 + 0.5) * rect.width);
+            const y = Math.round((-p.y * 0.5 + 0.5) * rect.height);
+            const roleName =
+              person.role === "NUR" ? "Nurse" :
+              person.role === "MED" ? "Doctor" :
+              person.role === "PAT" ? "Patient" : "Admin";
+            this.pinsEl.innerHTML =
+              `<div class="scene-pin scene-pin-hover" style="left:${x}px;top:${y}px">` +
+              `<div class="pin pin-positive">Infect ${roleName} #${person.id} as Patient Zero</div></div>`;
+          }
+        }
+      } else if (this.pinsEl.innerHTML !== "") {
+        this.pinsEl.innerHTML = "";
+      }
     }
   };
 
@@ -246,7 +293,7 @@ export class WardScene {
     this.hoveredId = hit;
     this.characters.setHover(hit);
     this.renderer.domElement.style.cursor =
-      hit !== null ? "pointer" : this.state?.activeTool ? "crosshair" : "grab";
+      hit !== null ? "pointer" : (this.state?.activeTool || this.sandboxPicking) ? "crosshair" : "grab";
   };
 
   private _onClick = (e: MouseEvent): void => {

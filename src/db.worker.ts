@@ -1,13 +1,12 @@
 /**
- * Relate WASM worker — all database work happens here.
+ * Relate WASM worker — all database reads and live write-backs happen here.
  *
- * Every handler returns { rows, cypher, params, elapsed_ms } so the main
- * thread can display the exact query that produced each result in the
- * collapsible Relate Cypher drawer.
+ * Every handler returns { rows, cypher, params, elapsed_ms } so the interactive
+ * Relate Cypher Explorer can inspect, edit, and re-run live queries in-browser.
  */
 import init, { RelateDb } from "@relate/relate-wasm";
 import wasmUrl from "@relate/relate-wasm/relate_bg.wasm?url";
-import type { WardJson } from "./types.js";
+import type { InfectedEdge, Outbreak, WardJson } from "./types.js";
 
 let db: RelateDb | null = null;
 
@@ -67,13 +66,21 @@ async function loadWard(json: WardJson) {
             .map(e => ({ a: e.from, b: e.to, ob: e.outbreak, t: e.t, vs: e.via_start, ve: e.via_end })) }
       );
 
+  if (json.policyRuns?.length)
+    cypher(
+      `UNWIND $rows AS r
+       CREATE (:PolicyRun {seed: r.seed, origin: r.origin, t0: r.t0, policy: r.policy,
+                           infected: r.infected, quarantined: r.quarantined, averted: r.averted})`,
+      { rows: json.policyRuns }
+    );
+
   const counts = cypher(
     "MATCH (p:Person) RETURN count(p) AS people, count{()-[:CONTACT]->()} AS contacts, count{()-[:INFECTED]->()} AS infected"
   );
   return counts;
 }
 
-// ─── Game action queries ──────────────────────────────────────────────────────
+// ─── Named Cypher queries ─────────────────────────────────────────────────────
 
 const QUERIES = {
   observe: `
@@ -118,6 +125,23 @@ const QUERIES = {
     ORDER BY cases_reached DESC, latest_contact DESC, total_contact_s DESC
     LIMIT 4`,
 
+  backwardTraceStep: `
+    UNWIND $frontier AS f
+    MATCH (src:Person)-[c:CONTACT]-(node:Person {id: f.id})
+    WHERE c.start <= f.t AND c.end >= $windowStart
+      AND NOT src.id IN $excluded
+    WITH src, f.id AS via_id, f.case_id AS case_id,
+         max(c.start) AS latest_contact,
+         sum(c.duration_s) AS contact_s
+    RETURN src.id                  AS person_id,
+           src.role                AS role,
+           via_id                  AS via_id,
+           count(DISTINCT case_id) AS cases_reached,
+           max(latest_contact)     AS latest_contact,
+           sum(contact_s)          AS total_contact_s
+    ORDER BY cases_reached DESC, latest_contact DESC, total_contact_s DESC
+    LIMIT 6`,
+
   forwardExposure: `
     MATCH (src:Person {id: $personId})-[c:CONTACT]-(exposed:Person)
     WHERE c.end >= $since AND c.start <= $until
@@ -129,6 +153,53 @@ const QUERIES = {
            sum(c.duration_s) AS total_contact_s
     ORDER BY total_contact_s DESC, first_exposure ASC
     LIMIT 5`,
+
+  forwardExposureStep: `
+    UNWIND $frontier AS f
+    MATCH (src:Person {id: f.id})-[c:CONTACT]-(exposed:Person)
+    WHERE c.end >= f.t AND c.start <= $until
+      AND NOT exposed.id IN $excluded
+    WITH exposed, f.id AS via_id,
+         min(CASE WHEN f.t > c.start THEN f.t ELSE c.start END) AS arrival,
+         sum(c.duration_s) AS contact_s
+    RETURN exposed.id     AS person_id,
+           exposed.role   AS role,
+           via_id         AS via_id,
+           min(arrival)   AS first_exposure,
+           sum(contact_s) AS total_contact_s
+    ORDER BY total_contact_s DESC, first_exposure ASC
+    LIMIT 6`,
+
+  startInvestigation: `
+    CREATE (inv:Investigation {id: $invId, outbreak: $outbreakId, started_at: $t})
+    RETURN inv.id AS id`,
+
+  recordSwab: `
+    MATCH (inv:Investigation {id: $invId}), (p:Person {id: $personId})
+    CREATE (inv)-[:SWABBED {at: $t, status: $status}]->(p)
+    RETURN p.id AS person_id, $status AS status`,
+
+  recordQuarantine: `
+    MATCH (inv:Investigation {id: $invId}), (p:Person {id: $personId})
+    CREATE (inv)-[:QUARANTINED {at: $t}]->(p)
+    RETURN p.id AS person_id, $t AS at`,
+
+  recordTrace: `
+    UNWIND $rows AS r
+    MATCH (inv:Investigation {id: $invId}), (p:Person {id: r.personId})
+    CREATE (inv)-[:TRACED {hop: r.hop, kind: r.kind, t: r.t, duration_s: r.dur}]->(p)
+    RETURN count(p) AS recorded`,
+
+  policyShootout: `
+    MATCH (r:PolicyRun)
+    RETURN r.policy           AS policy,
+           count(r)           AS runs,
+           avg(r.infected)    AS avg_infected,
+           avg(r.averted)     AS avg_averted,
+           avg(r.quarantined) AS avg_quarantined,
+           sum(r.averted)     AS total_averted,
+           sum(r.quarantined) AS total_quarantined
+    ORDER BY avg_infected DESC`,
 
   contagiousAt: `
     MATCH (src:Person)-[i:INFECTED {outbreak: $outbreakId}]->(p:Person)
@@ -206,6 +277,13 @@ self.addEventListener("message", async (e) => {
         excluded: number[];
       };
       result = cypher(QUERIES.backwardTrace, { cases, windowStart, excluded });
+    } else if (cmd === "backward-trace-step") {
+      const { frontier, windowStart, excluded } = payload as {
+        frontier: { id: number; t: number; case_id: number }[];
+        windowStart: number;
+        excluded: number[];
+      };
+      result = cypher(QUERIES.backwardTraceStep, { frontier, windowStart, excluded });
     } else if (cmd === "forward-exposure") {
       const { personId, since, until, excluded } = payload as {
         personId: number;
@@ -214,25 +292,58 @@ self.addEventListener("message", async (e) => {
         excluded: number[];
       };
       result = cypher(QUERIES.forwardExposure, { personId, since, until, excluded });
-    } else if (cmd === "contagious-at") {
-      const { outbreakId, t } = payload as { outbreakId: string; t: number };
-      result = cypher(QUERIES.contagiousAt, { outbreakId, t });
-    } else if (cmd === "could-spread") {
-      const { outbreakId, windowStart, windowEnd } = payload as {
-        outbreakId: string;
-        windowStart: number;
-        windowEnd: number;
+    } else if (cmd === "forward-exposure-step") {
+      const { frontier, until, excluded } = payload as {
+        frontier: { id: number; t: number }[];
+        until: number;
+        excluded: number[];
       };
-      result = cypher(QUERIES.couldSpread, { outbreakId, windowStart, windowEnd });
+      result = cypher(QUERIES.forwardExposureStep, { frontier, until, excluded });
+    } else if (cmd === "start-investigation") {
+      result = cypher(QUERIES.startInvestigation, payload as Record<string, unknown>);
+    } else if (cmd === "record-swab") {
+      result = cypher(QUERIES.recordSwab, payload as Record<string, unknown>);
+    } else if (cmd === "record-quarantine") {
+      result = cypher(QUERIES.recordQuarantine, payload as Record<string, unknown>);
+    } else if (cmd === "record-trace") {
+      result = cypher(QUERIES.recordTrace, payload as Record<string, unknown>);
+    } else if (cmd === "register-custom-outbreak") {
+      const { outbreak, edges } = payload as { outbreak: Outbreak; edges: InfectedEdge[] };
+      cypher("MATCH (o:Outbreak {id: $id}) DETACH DELETE o", { id: outbreak.id });
+      cypher("MATCH ()-[r:INFECTED {outbreak: $id}]->() DELETE r", { id: outbreak.id });
+      cypher(
+        "CREATE (:Outbreak {id: $id, origin: $origin, t0: $t0, infected_count: $n, beta: $beta, seed: $seed})",
+        { id: outbreak.id, origin: outbreak.origin, t0: outbreak.t0, n: outbreak.infected_count, beta: outbreak.beta, seed: outbreak.seed }
+      );
+      if (edges.length) {
+        cypher(
+          `UNWIND $rows AS r
+           MATCH (a:Person {id: r.a}), (b:Person {id: r.b})
+           CREATE (a)-[:INFECTED {outbreak: r.ob, t: r.t, via_start: r.vs, via_end: r.ve}]->(b)`,
+          { rows: edges.map(e => ({ a: e.from, b: e.to, ob: e.outbreak, t: e.t, vs: e.via_start, ve: e.via_end })) }
+        );
+      }
+      result = {
+        rows: [{ id: outbreak.id, infected: edges.length }],
+        cypher: `CREATE (:Outbreak {id: "${outbreak.id}", origin: ${outbreak.origin}, t0: ${outbreak.t0}})`,
+        params: { id: outbreak.id, edges: edges.length },
+        elapsed_ms: 1.0,
+      };
+    } else if (cmd === "policy-shootout") {
+      result = cypher(QUERIES.policyShootout);
+    } else if (cmd === "run-raw-cypher") {
+      const { query, params } = payload as { query: string; params?: Record<string, unknown> };
+      result = cypher(query, params ?? {});
+    } else if (cmd === "contagious-at") {
+      result = cypher(QUERIES.contagiousAt, payload as Record<string, unknown>);
+    } else if (cmd === "could-spread") {
+      result = cypher(QUERIES.couldSpread, payload as Record<string, unknown>);
     } else if (cmd === "ask-graph") {
-      const { frontier, windowEnd } = payload as { frontier: { id: number; t: number }[]; windowEnd: number };
-      result = cypher(QUERIES.askGraph, { frontier, windowEnd });
+      result = cypher(QUERIES.askGraph, payload as Record<string, unknown>);
     } else if (cmd === "graph-reconstruct") {
-      const { frontier, infected } = payload as { frontier: { id: number; t: number }[]; infected: number[] };
-      result = cypher(QUERIES.graphReconstruct, { frontier, infected });
+      result = cypher(QUERIES.graphReconstruct, payload as Record<string, unknown>);
     } else if (cmd === "true-chain") {
-      const { outbreakId } = payload as { outbreakId: string };
-      result = cypher(QUERIES.trueChain, { outbreakId });
+      result = cypher(QUERIES.trueChain, payload as Record<string, unknown>);
     } else {
       throw new Error(`Unknown cmd: ${cmd}`);
     }

@@ -1,16 +1,15 @@
 /**
- * ui.ts — Tactile Game HUD for Outbreak Replay (Live Shift Commander).
- *
- * Floating widgets over the full-viewport 3D miniature hospital:
- *   - Top-Left:    Brand + Case pill + Reset Cam / Cases buttons + Role legend
- *   - Top-Center:  CCTV Replay Bar (Rewind, Play/Pause, Speed, Skip, Clock, Scrubber)
- *   - Top-Right:   Outbreak Scorecard + live toast notifications
- *   - Bottom-Left: Quick-inspect card when clicking any figure
- *   - Bottom-Ctr:  3 chunky Action Cards (Rapid Swab, Quarantine, Relate Graph Trace)
- *   - Bottom-Right: Collapsible Relate Cypher drawer (syntax-highlighted + Copy CLI)
- *   - Debrief:     Timeline Comparison (No Tracing vs Direct-Only vs Your Graph Trace)
+ * ui.ts — Tactile Game HUD, Interactive Relate Cypher Explorer, Evidence Lab,
+ * Custom Outbreak Sandbox Bar, and Timeline Comparison Debrief.
  */
-import type { GameState, MissionMeta, PolicyBenchmark, ToolId, Ward } from "./types.js";
+import type {
+  GameState,
+  MissionMeta,
+  PolicyBenchmark,
+  PolicyShootoutRow,
+  ToolId,
+  Ward,
+} from "./types.js";
 import { computeTimelineOutcomes, evaluateBenchmark, nextEventTime, SPEEDS } from "./game.js";
 import { fmtShort, fmtTime, ROLE_LABEL } from "./fmt.js";
 
@@ -39,16 +38,17 @@ const SVG_TRACE = `<svg viewBox="0 0 64 64" width="48" height="48" fill="none">
   <circle cx="52" cy="16" r="6.5" fill="#ff5e62" stroke="#7a1c1e" stroke-width="2.5"/>
 </svg>`;
 
-function highlightCypher(src: string): string {
-  const esc = src
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;");
-  return esc
-    .replace(/\b(MATCH|WHERE|RETURN|UNWIND|WITH|AS|AND|NOT|IN|ORDER BY|DESC|ASC|LIMIT|UNION|DISTINCT)\b/g, '<span class="kw">$1</span>')
-    .replace(/(:Person|:CONTACT|:INFECTED|:Outbreak)/g, '<span class="lbl">$1</span>')
-    .replace(/(\$[a-zA-Z_][a-zA-Z0-9_]*)/g, '<span class="var">$1</span>');
+function escapeHtml(s: string): string {
+  return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 }
+
+function fmtCell(v: unknown): string {
+  if (v === null || v === undefined) return "—";
+  if (typeof v === "number") return Number.isInteger(v) ? String(v) : v.toFixed(2);
+  return String(v);
+}
+
+export type CypherPresetId = "hubs" | "twohop" | "writeback" | "shootout";
 
 export class GameHUD {
   onTogglePlay:    (() => void) | null = null;
@@ -60,20 +60,28 @@ export class GameHUD {
   onSelectTool:    ((tool: ToolId) => void) | null = null;
   onQuickAction:   ((personId: number, tool: Exclude<ToolId, null>) => void) | null = null;
   onResetCam:      (() => void) | null = null;
+  onToggleMute:    (() => boolean) | null = null;
   onOpenMissions:  (() => void) | null = null;
+  onOpenEvidence:  (() => void) | null = null;
+  onExportCsv:     (() => void) | null = null;
   onFinishEarly:   (() => void) | null = null;
   onExploreReplay: (() => void) | null = null;
   onRetry:         (() => void) | null = null;
   onNextMission:   (() => void) | null = null;
+  onRunCypher:     ((query: string) => void) | null = null;
+  onCypherPreset:  ((preset: CypherPresetId) => void) | null = null;
+  onClearQuery3D:  (() => void) | null = null;
 
   private hudEl: HTMLElement;
   private debriefEl: HTMLElement;
   private cypherOpen = false;
   private selectedPersonId: number | null = null;
   private lastCopiedAt = 0;
+  private lastSyncedCypherKey = "";
 
-  // Cached DOM refs created once
+  // Cached DOM refs
   private caseTitleEl!: HTMLElement;
+  private muteBtn!: HTMLButtonElement;
   private playBtn!: HTMLButtonElement;
   private speedBtn!: HTMLButtonElement;
   private skipBtn!: HTMLButtonElement;
@@ -97,8 +105,11 @@ export class GameHUD {
   private cypherPanel!: HTMLElement;
   private cypherToggleBtn!: HTMLButtonElement;
   private cypherTitleEl!: HTMLElement;
-  private cypherCodeEl!: HTMLElement;
+  private cypherEditor!: HTMLTextAreaElement;
   private cypherParamsEl!: HTMLElement;
+  private cypherErrEl!: HTMLElement;
+  private cypherTableWrap!: HTMLElement;
+  private cypherHitBar!: HTMLElement;
   private cypherCopyBtn!: HTMLButtonElement;
   private lastCliCmd = "";
   private debriefShownForOver = false;
@@ -120,6 +131,7 @@ export class GameHUD {
           <span class="hud-chip" id="hud-case-title">Case 01</span>
           <button class="hud-btn-sm" id="hud-cases-btn">Cases</button>
           <button class="hud-btn-sm" id="hud-cam-btn">Reset View</button>
+          <button class="hud-btn-sm" id="hud-mute-btn" title="Toggle Sound Effects">🔊</button>
         </div>
         <div class="role-legend">
           <span><i class="dot dot-nur"></i>Nurse</span>
@@ -154,8 +166,11 @@ export class GameHUD {
       <div class="hud-score hud-box">
         <div class="score-card">
           <div class="score-header">
-            <span>Outbreak Scorecard</span>
-            <button class="hud-btn-sm" id="btn-debrief" style="padding:2px 8px;font-size:10px">Debrief</button>
+            <span>Scorecard</span>
+            <div style="display:flex;gap:4px">
+              <button class="hud-btn-sm" id="btn-csv" style="padding:2px 7px;font-size:10px" title="Export Test & Isolate CSV">CSV</button>
+              <button class="hud-btn-sm" id="btn-debrief" style="padding:2px 8px;font-size:10px">Debrief</button>
+            </div>
           </div>
           <div class="score-metrics">
             <div class="metric">
@@ -193,22 +208,39 @@ export class GameHUD {
           <div class="card-art">${SVG_QUAR}</div>
           <div class="card-footer"><span class="card-key">2</span><span class="card-count" id="cnt-quar">2</span></div>
         </button>
-        <button class="action-card card-trace" id="card-trace" title="Run Neo4j Relate Backward & Forward Trace [3]">
+        <button class="action-card card-trace" id="card-trace" title="Run Neo4j Relate 2-Hop Backward & Forward Trace [3]">
           <div class="card-title">Relate Graph Trace</div>
           <div class="card-art">${SVG_TRACE}</div>
           <div class="card-footer"><span class="card-key">3</span><span class="card-count" id="cnt-trace">4</span></div>
         </button>
       </div>
 
-      <!-- Bottom-Right Collapsible Relate Cypher Drawer -->
+      <!-- Bottom-Right Interactive Relate Cypher Explorer -->
       <div class="hud-cypher hud-box">
         <div class="cypher-panel" id="cypher-panel">
           <div class="cypher-panel-head">
-            <span id="cypher-title">RELATE CYPHER</span>
-            <button class="cypher-copy-btn" id="cypher-copy">Copy CLI</button>
+            <span id="cypher-title">RELATE CYPHER EXPLORER</span>
+            <div class="cypher-head-btns">
+              <button class="cypher-copy-btn" id="cypher-copy">Copy CLI</button>
+              <button class="cypher-run-btn" id="cypher-run">▶ Run</button>
+            </div>
           </div>
-          <pre class="cypher-code" id="cypher-code">// Play Rapid Swab or Relate Graph Trace to inspect live Cypher</pre>
+          <div class="cypher-presets">
+            <button class="preset-pill" data-preset="hubs">Ward Hubs</button>
+            <button class="preset-pill" data-preset="twohop">2-Hop Chains</button>
+            <button class="preset-pill" data-preset="writeback">My Write-Back</button>
+            <button class="preset-pill" data-preset="shootout">50-Run Shootout</button>
+          </div>
+          <textarea class="cypher-editor" id="cypher-editor" spellcheck="false">MATCH (p:Person)-[c:CONTACT]-(o:Person)
+RETURN p.id AS person_id, p.role AS role, sum(c.duration_s) AS total_s
+ORDER BY total_s DESC LIMIT 6</textarea>
           <div class="cypher-params" id="cypher-params"></div>
+          <div class="cypher-err" id="cypher-err"></div>
+          <div class="cypher-hit-bar" id="cypher-hit-bar">
+            <span id="cypher-hit-text"></span>
+            <button class="cypher-copy-btn" id="cypher-clear-3d" style="padding:2px 6px">Clear 3D</button>
+          </div>
+          <div class="cypher-table-wrap" id="cypher-table-wrap"></div>
         </div>
         <button class="cypher-toggle" id="cypher-toggle">
           <span>▸ Relate Cypher</span>
@@ -217,9 +249,9 @@ export class GameHUD {
       </div>
     `;
 
-    // Bind refs
     const q = <T extends HTMLElement>(sel: string) => this.hudEl.querySelector(sel) as T;
     this.caseTitleEl     = q("#hud-case-title");
+    this.muteBtn         = q("#hud-mute-btn");
     this.playBtn         = q("#btn-play");
     this.speedBtn        = q("#btn-speed");
     this.skipBtn         = q("#btn-skip");
@@ -243,22 +275,27 @@ export class GameHUD {
     this.cypherPanel     = q("#cypher-panel");
     this.cypherToggleBtn = q("#cypher-toggle");
     this.cypherTitleEl   = q("#cypher-title");
-    this.cypherCodeEl    = q("#cypher-code");
+    this.cypherEditor    = q("#cypher-editor");
     this.cypherParamsEl  = q("#cypher-params");
+    this.cypherErrEl     = q("#cypher-err");
+    this.cypherTableWrap = q("#cypher-table-wrap");
+    this.cypherHitBar    = q("#cypher-hit-bar");
     this.cypherCopyBtn   = q("#cypher-copy");
 
-    // Wire events
     q("#hud-cases-btn").addEventListener("click", () => this.onOpenMissions?.());
     q("#hud-cam-btn").addEventListener("click", () => this.onResetCam?.());
+    this.muteBtn.addEventListener("click", () => {
+      const muted = this.onToggleMute?.() ?? false;
+      this.muteBtn.textContent = muted ? "🔇" : "🔊";
+    });
     q("#btn-rewind").addEventListener("click", () => this.onRewind?.());
+    q("#btn-csv").addEventListener("click", () => this.onExportCsv?.());
     q("#btn-debrief").addEventListener("click", () => this.onFinishEarly?.());
     this.playBtn.addEventListener("click", () => this.onTogglePlay?.());
     this.speedBtn.addEventListener("click", () => this.onCycleSpeed?.());
     this.skipBtn.addEventListener("click", () => this.onSkipNext?.());
     this.modeEl.addEventListener("click", () => this.onJumpLive?.());
-    this.scrubInput.addEventListener("input", () => {
-      this.onScrub?.(Number(this.scrubInput.value));
-    });
+    this.scrubInput.addEventListener("input", () => this.onScrub?.(Number(this.scrubInput.value)));
 
     this.cardSwab.addEventListener("click", () => this.onSelectTool?.("swab"));
     this.cardQuar.addEventListener("click", () => this.onSelectTool?.("quarantine"));
@@ -267,18 +304,25 @@ export class GameHUD {
     this.cypherToggleBtn.addEventListener("click", () => {
       this.cypherOpen = !this.cypherOpen;
       this.cypherPanel.classList.toggle("open", this.cypherOpen);
-      const arrow = this.cypherOpen ? "▾" : "▸";
       const label = this.cypherToggleBtn.querySelector("span")!;
-      label.textContent = `${arrow} Relate Cypher`;
+      label.textContent = `${this.cypherOpen ? "▾" : "▸"} Relate Cypher`;
+    });
+
+    q("#cypher-run").addEventListener("click", () => {
+      this.onRunCypher?.(this.cypherEditor.value);
+    });
+    q("#cypher-clear-3d").addEventListener("click", () => {
+      this.onClearQuery3D?.();
+    });
+    this.hudEl.querySelectorAll<HTMLButtonElement>(".preset-pill").forEach(btn => {
+      btn.addEventListener("click", () => {
+        this.onCypherPreset?.(btn.dataset.preset as CypherPresetId);
+      });
     });
 
     this.cypherCopyBtn.addEventListener("click", async () => {
-      if (!this.lastCliCmd) return;
-      try {
-        await navigator.clipboard.writeText(this.lastCliCmd);
-      } catch {
-        // Fallback when clipboard permissions are restricted
-      }
+      const text = this.lastCliCmd || this.cypherEditor.value;
+      try { await navigator.clipboard.writeText(text); } catch { /* ignore */ }
       this.lastCopiedAt = performance.now();
       this.cypherCopyBtn.textContent = "Copied!";
       setTimeout(() => {
@@ -308,13 +352,24 @@ export class GameHUD {
     this.debriefEl.classList.remove("open");
   }
 
-  /** Sync all HUD elements to current GameState. */
+  setCypherError(msg: string | null): void {
+    if (!msg) {
+      this.cypherErrEl.style.display = "none";
+      this.cypherErrEl.textContent = "";
+    } else {
+      this.cypherErrEl.style.display = "block";
+      this.cypherErrEl.textContent = msg;
+    }
+  }
+
+  setCypherEditorText(query: string): void {
+    this.cypherEditor.value = query;
+  }
+
   render(state: GameState, ward: Ward): void {
     const { mission } = state;
 
     this.caseTitleEl.textContent = mission.title;
-
-    // CCTV controls
     this.playBtn.textContent = state.paused ? "▶ Play" : "⏸ Pause";
     this.playBtn.classList.toggle("is-paused", state.paused);
 
@@ -337,7 +392,6 @@ export class GameHUD {
       this.modeEl.innerHTML = `CCTV · Jump to LIVE ↗`;
     }
 
-    // Scrubber range
     const maxScrub = state.replayMode ? mission.endT : Math.max(mission.minViewT + 60, state.liveT);
     this.scrubInput.min = String(mission.minViewT);
     this.scrubInput.max = String(maxScrub);
@@ -345,26 +399,21 @@ export class GameHUD {
     this.scrubMinEl.textContent = fmtShort(mission.minViewT);
     this.scrubMaxEl.textContent = state.replayMode ? fmtShort(mission.endT) : "LIVE";
 
-    // Scorecard counters
     const outcomes = computeTimelineOutcomes(ward, state.outbreak, state.quarantined);
     const knownPos = new Set<number>([
       ...state.detected.keys(),
       ...[...state.swabbed.values()].filter(r => r.status !== "clean").map(r => r.personId),
     ]);
-    const shownAverted = state.replayMode
-      ? outcomes.avertedEdges.length
-      : state.poppedAverted.size;
+    const shownAverted = state.replayMode ? outcomes.avertedEdges.length : state.poppedAverted.size;
 
     this.metricInfEl.textContent  = String(knownPos.size);
     this.metricAvEl.textContent   = String(shownAverted);
     this.metricQuarEl.textContent = String(state.quarantined.size);
 
-    // Live toasts (top 3)
     this.toastsEl.innerHTML = state.alerts.slice(0, 3).map(a =>
-      `<div class="toast ${a.kind}">${a.message}</div>`
+      `<div class="toast ${a.kind}">${escapeHtml(a.message)}</div>`
     ).join("");
 
-    // Guidance banner
     if (state.banner) {
       this.bannerEl.style.display = "block";
       this.bannerEl.className = `hud-banner hud-box tone-${state.banner.tone}`;
@@ -373,7 +422,6 @@ export class GameHUD {
       this.bannerEl.style.display = "none";
     }
 
-    // Action cards
     this.countSwab.textContent  = String(state.budget.swabs);
     this.countQuar.textContent  = String(state.budget.quarantines);
     this.countTrace.textContent = String(state.budget.traces);
@@ -386,24 +434,55 @@ export class GameHUD {
     this.cardQuar.classList.toggle("active", state.activeTool === "quarantine");
     this.cardTrace.classList.toggle("active", state.activeTool === "trace");
 
-    // Cypher drawer
+    // Sync Interactive Cypher Explorer when a new query finishes
     if (state.lastCypher) {
-      this.cypherTitleEl.textContent = `${state.lastCypher.label} · ${state.lastCypher.elapsedMs.toFixed(1)} ms`;
-      this.cypherCodeEl.innerHTML = highlightCypher(state.lastCypher.cypher);
-      this.cypherParamsEl.textContent = `params: ${JSON.stringify(state.lastCypher.params)}`;
-      this.lastCliCmd = state.lastCypher.cliCommand;
-      const msBadge = this.cypherToggleBtn.querySelector("#cypher-ms")!;
-      msBadge.textContent = `${state.lastCypher.elapsedMs.toFixed(1)} ms`;
+      const c = state.lastCypher;
+      const key = `${c.label}:${c.elapsedMs}:${c.cypher}:${c.rows?.length ?? 0}`;
+      if (key !== this.lastSyncedCypherKey) {
+        this.lastSyncedCypherKey = key;
+        this.cypherTitleEl.textContent = `${c.label} · ${c.elapsedMs.toFixed(1)} ms`;
+        if (document.activeElement !== this.cypherEditor) {
+          this.cypherEditor.value = c.cypher;
+        }
+        this.cypherParamsEl.textContent = c.params && Object.keys(c.params as object).length
+          ? `params: ${JSON.stringify(c.params)}`
+          : "";
+        this.lastCliCmd = c.cliCommand;
+        this.cypherToggleBtn.querySelector("#cypher-ms")!.textContent = `${c.elapsedMs.toFixed(1)} ms`;
+        this._renderCypherTable(c.rows ?? []);
+      }
     }
 
-    // Quick person inspect card
+    // 3D query highlight status bar
+    if (state.queryHighlights.size > 0) {
+      this.cypherHitBar.style.display = "flex";
+      this.cypherHitBar.querySelector("#cypher-hit-text")!.textContent =
+        `⚡ Highlighted ${state.queryHighlights.size} person${state.queryHighlights.size === 1 ? "" : "s"} in 3D`;
+    } else {
+      this.cypherHitBar.style.display = "none";
+    }
+
     this._renderPersonCard(state, ward);
 
-    // Auto-open debrief modal when mission ends
     if (state.over && !state.replayMode && !this.debriefShownForOver) {
       this.debriefShownForOver = true;
       this.showDebrief(state, ward);
     }
+  }
+
+  private _renderCypherTable(rows: Record<string, unknown>[]): void {
+    if (!rows.length) {
+      this.cypherTableWrap.style.display = "none";
+      this.cypherTableWrap.innerHTML = "";
+      return;
+    }
+    const cols = Object.keys(rows[0]);
+    const head = `<tr>${cols.map(k => `<th>${escapeHtml(k)}</th>`).join("")}</tr>`;
+    const body = rows.slice(0, 12).map(r =>
+      `<tr>${cols.map(k => `<td>${escapeHtml(fmtCell(r[k]))}</td>`).join("")}</tr>`
+    ).join("");
+    this.cypherTableWrap.innerHTML = `<table class="cypher-table"><thead>${head}</thead><tbody>${body}</tbody></table>`;
+    this.cypherTableWrap.style.display = "block";
   }
 
   private _renderPersonCard(state: GameState, ward: Ward): void {
@@ -429,7 +508,6 @@ export class GameHUD {
     else if (swab?.status === "incubating") { statusText = "Incubating"; statusCol = "#f5a623"; }
     else if (swab?.status === "clean") { statusText = "Clean"; statusCol = "#4cd995"; }
 
-    // Count contacts in past 24h up to liveT
     const contacts = (ward.adj.get(id) ?? []).filter(c => c.start <= state.liveT && c.end >= state.liveT - 86_400);
     const partners = new Set(contacts.map(c => (c.a === id ? c.b : c.a))).size;
 
@@ -466,7 +544,7 @@ export class GameHUD {
       b.rank === "Gold"
         ? `Brilliant containment! You severed the transmission hub early with zero unnecessary isolations, averting ${b.yourAverted} of ${b.baselineSecondary} secondary infections.`
         : b.yourAverted > 0
-          ? `You averted ${b.yourAverted} secondary infection${b.yourAverted === 1 ? "" : "s"} (${b.percentAverted}%). Try tracing upstream earlier or combining backward + forward Relate queries for Gold!`
+          ? `You averted ${b.yourAverted} secondary infection${b.yourAverted === 1 ? "" : "s"} (${b.percentAverted}%). Try tracing 2-hop chains upstream earlier for Gold!`
           : `The outbreak slipped past containment. Hit Explore Replay to see the true transmission tree, then Retry Case to isolate the upstream hub!`;
 
     this.debriefEl.innerHTML = `
@@ -497,6 +575,10 @@ export class GameHUD {
         </div>
 
         <div class="debrief-btns">
+          <button class="dbtn" id="db-csv">Export CSV</button>
+          <button class="dbtn" id="db-evidence">Evidence Lab</button>
+        </div>
+        <div class="debrief-btns">
           <button class="dbtn" id="db-replay">Explore Replay</button>
           <button class="dbtn" id="db-retry">Retry Case</button>
           <button class="dbtn dbtn-primary" id="db-next">Next Case →</button>
@@ -505,6 +587,8 @@ export class GameHUD {
     `;
 
     this.debriefEl.classList.add("open");
+    this.debriefEl.querySelector("#db-csv")!.addEventListener("click", () => this.onExportCsv?.());
+    this.debriefEl.querySelector("#db-evidence")!.addEventListener("click", () => this.onOpenEvidence?.());
     this.debriefEl.querySelector("#db-replay")!.addEventListener("click", () => {
       this.debriefEl.classList.remove("open");
       this.onExploreReplay?.();
@@ -520,12 +604,17 @@ export class GameHUD {
   }
 }
 
-/** Render the floating Mission Select modal over the live idling 3D hospital. */
+// ─── Mission Select Modal ─────────────────────────────────────────────────────
+
 export function renderMissionSelect(
   container: HTMLElement,
   catalogue: MissionMeta[],
   ward: Ward,
-  onPick: (outbreakId: string) => void,
+  handlers: {
+    onPick: (outbreakId: string) => void;
+    onOpenEvidence: () => void;
+    onOpenSandbox: () => void;
+  },
 ): void {
   container.style.display = "flex";
   container.innerHTML = `
@@ -538,12 +627,17 @@ export function renderMissionSelect(
       </div>
 
       <div class="ms-howto">
-        <div class="ms-step"><strong>1. Trace Backward</strong>Run Relate Cypher on a positive case to reveal likely upstream sources.</div>
-        <div class="ms-step"><strong>2. Rapid Swab</strong>Confirm who is silently incubating or actively contagious right now.</div>
-        <div class="ms-step"><strong>3. Quarantine</strong>Isolate the hub before their next shift and watch mint AVERTED shields pop!</div>
+        <div class="ms-step"><strong>1. Trace 2-Hop</strong>Run Relate Cypher to follow time-ordered chains backward to the source.</div>
+        <div class="ms-step"><strong>2. Rapid Swab</strong>Confirm who is silently incubating or contagious (written back to Relate).</div>
+        <div class="ms-step"><strong>3. Quarantine</strong>Isolate hubs before their shift and watch mint AVERTED shields pop!</div>
       </div>
 
       <div class="ms-grid" id="ms-grid"></div>
+
+      <div class="ms-extra-row">
+        <button class="ms-extra-btn sandbox" id="ms-sandbox-btn">🧪 Custom Outbreak (Pick Patient Zero)</button>
+        <button class="ms-extra-btn" id="ms-evidence-btn">📊 Evidence Lab (50-Run Policy Shootout)</button>
+      </div>
 
       <div class="ms-footer">
         Dataset: SocioPatterns Lyon Hospital (CC BY-NC-SA 3.0) · Powered by @relate/relate-wasm
@@ -571,8 +665,141 @@ export function renderMissionSelect(
     `;
     btn.addEventListener("click", () => {
       container.style.display = "none";
-      onPick(m.id);
+      handlers.onPick(m.id);
     });
     grid.appendChild(btn);
   }
+
+  container.querySelector("#ms-sandbox-btn")!.addEventListener("click", () => {
+    container.style.display = "none";
+    handlers.onOpenSandbox();
+  });
+  container.querySelector("#ms-evidence-btn")!.addEventListener("click", () => {
+    handlers.onOpenEvidence();
+  });
+}
+
+// ─── Evidence Lab Modal (50-Run Relate Policy Shootout) ───────────────────────
+
+export function renderEvidenceModal(
+  container: HTMLElement,
+  rows: PolicyShootoutRow[],
+  cypher: string,
+  elapsedMs: number,
+): void {
+  const byPol = new Map(rows.map(r => [r.policy, r]));
+  const none   = byPol.get("none");
+  const direct = byPol.get("direct");
+  const graph  = byPol.get("graph");
+
+  const maxAvg = Math.max(1, none?.avg_infected ?? 16);
+  const effDirect = direct && direct.avg_quarantined > 0 ? direct.avg_averted / direct.avg_quarantined : 0;
+  const effGraph  = graph && graph.avg_quarantined > 0 ? graph.avg_averted / graph.avg_quarantined : 0;
+  const gainRatio = effDirect > 0 ? effGraph / effDirect : 1;
+
+  container.innerHTML = `
+    <div class="ev-card">
+      <div class="debrief-top">
+        <div class="debrief-title">Evidence Lab · 50-Outbreak Policy Shootout</div>
+        <button class="hud-btn-sm" id="ev-close">✕ Close</button>
+      </div>
+
+      <div class="debrief-note">
+        Same 50 seeded outbreaks on the real Lyon hospital contact network, stored as <code>:PolicyRun</code> nodes in <code>data/ward.rl</code> and aggregated live via Relate WASM (${elapsedMs.toFixed(1)} ms).
+      </div>
+
+      <div class="ev-kpis">
+        <div class="ev-kpi">
+          <span class="ev-kpi-val val-mint">${gainRatio.toFixed(1)}×</span>
+          <span class="ev-kpi-lbl">Averted / isolation vs. flat badge lists</span>
+        </div>
+        <div class="ev-kpi">
+          <span class="ev-kpi-val val-gold">${graph?.total_averted ?? 0}</span>
+          <span class="ev-kpi-lbl">Total infections averted (50 runs)</span>
+        </div>
+        <div class="ev-kpi">
+          <span class="ev-kpi-val" style="color:var(--cyan)">${graph ? graph.avg_quarantined.toFixed(1) : "—"}</span>
+          <span class="ev-kpi-lbl">Avg isolations (vs ${direct ? direct.avg_quarantined.toFixed(1) : "—"} direct)</span>
+        </div>
+      </div>
+
+      <div class="bench-rows">
+        <div class="bench-row">
+          <div class="bench-head">
+            <span>No Tracing (Baseline)</span>
+            <span style="color:var(--coral)">${none ? none.avg_infected.toFixed(1) : "—"} avg cases</span>
+          </div>
+          <div class="bench-bar-bg"><div class="bench-bar-fill fill-base" style="width:100%"></div></div>
+        </div>
+        <div class="bench-row">
+          <div class="bench-head">
+            <span>Direct-Only Badge List (1-hop)</span>
+            <span style="color:var(--amber)">${direct ? direct.avg_infected.toFixed(1) : "—"} avg cases · ${effDirect.toFixed(2)} averted/iso</span>
+          </div>
+          <div class="bench-bar-bg"><div class="bench-bar-fill fill-direct" style="width:${Math.round(((direct?.avg_infected ?? 0) / maxAvg) * 100)}%"></div></div>
+        </div>
+        <div class="bench-row">
+          <div class="bench-head">
+            <span>Time-Respecting 2-Hop Graph Tracing</span>
+            <span style="color:var(--mint)">${graph ? graph.avg_infected.toFixed(1) : "—"} avg cases · ${effGraph.toFixed(2)} averted/iso</span>
+          </div>
+          <div class="bench-bar-bg"><div class="bench-bar-fill fill-yours" style="width:${Math.round(((graph?.avg_infected ?? 0) / maxAvg) * 100)}%"></div></div>
+        </div>
+      </div>
+
+      <pre class="cypher-editor" style="min-height:74px;max-height:110px;overflow:auto;white-space:pre">${escapeHtml(cypher)}</pre>
+    </div>
+  `;
+
+  container.classList.add("open");
+  container.querySelector("#ev-close")!.addEventListener("click", () => {
+    container.classList.remove("open");
+  });
+}
+
+// ─── Custom Patient Zero Sandbox Floating Bar ─────────────────────────────────
+
+export function renderSandboxBar(
+  container: HTMLElement,
+  opts: { dayIdx: number; beta: number },
+  handlers: {
+    onChangeDay: (dayIdx: number) => void;
+    onChangeBeta: (beta: number) => void;
+    onCancel: () => void;
+  },
+): void {
+  const days = [
+    { idx: 0, label: "Day 1", t: 43_200 },
+    { idx: 1, label: "Day 2", t: 129_600 },
+    { idx: 2, label: "Day 3", t: 216_000 },
+  ];
+  const betas = [
+    { val: 0.22, label: "Mild (β=0.22)" },
+    { val: 0.32, label: "Normal (β=0.32)" },
+    { val: 0.48, label: "Aggressive (β=0.48)" },
+  ];
+
+  container.innerHTML = `
+    <div class="sb-title">🧪 CUSTOM OUTBREAK SANDBOX</div>
+    <div class="sb-hint">Click any Nurse, Doctor, Patient, or Admin on the 3D ward to infect them as Patient Zero!</div>
+    <div class="sb-row">
+      <span class="sb-lbl">Start:</span>
+      ${days.map(d => `<button class="sb-pill ${opts.dayIdx === d.idx ? "active" : ""}" data-day="${d.idx}">${d.label}</button>`).join("")}
+      <span class="sb-lbl" style="margin-left:8px">Spread:</span>
+      ${betas.map(b => `<button class="sb-pill ${Math.abs(opts.beta - b.val) < 0.01 ? "active" : ""}" data-beta="${b.val}">${b.label}</button>`).join("")}
+      <button class="hud-btn-sm" id="sb-cancel" style="margin-left:8px">Cancel</button>
+    </div>
+  `;
+  container.classList.add("open");
+
+  container.querySelectorAll<HTMLButtonElement>("[data-day]").forEach(btn => {
+    btn.addEventListener("click", () => handlers.onChangeDay(Number(btn.dataset.day)));
+  });
+  container.querySelectorAll<HTMLButtonElement>("[data-beta]").forEach(btn => {
+    btn.addEventListener("click", () => handlers.onChangeBeta(Number(btn.dataset.beta)));
+  });
+  container.querySelector("#sb-cancel")!.addEventListener("click", () => {
+    container.classList.remove("open");
+    handlers.onCancel();
+  });
 }

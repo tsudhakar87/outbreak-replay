@@ -1,15 +1,17 @@
 /**
  * game.ts — Pure Live Shift Commander state machine.
  *
- * Every exported function is pure: (GameState, ...) → GameState (or derived metrics).
- * No DOM, no Three.js, no async — independently testable with Vitest against the
- * real Lyon hospital dataset.
+ * Includes:
+ *   - Mission catalogue builder (curated ob-1..ob-5 + custom Patient Zero outbreaks)
+ *   - Deterministic in-browser SIR simulator (for Custom Outbreak sandbox mode)
+ *   - Two-clock Live Shift Commander transitions (`liveT` vs `viewT`)
+ *   - Multi-hop Relate Graph Trace overlay support (Hop 1 solid, Hop 2–3 indirect)
+ *   - Clinical "Test & Isolate" CSV exporter
+ *   - Timeline pruning & Direct-Only Policy baseline benchmark
  */
 import type {
   AlertEvent,
-  BackwardTraceRow,
   CypherLogEntry,
-  ForwardExposureRow,
   GameState,
   InfectedEdge,
   MissionMeta,
@@ -20,7 +22,7 @@ import type {
   TraceRibbon,
   Ward,
 } from "./types.js";
-import { ROLE_LABEL, fmtShort } from "./fmt.js";
+import { ROLE_LABEL, fmtShort, fmtTime } from "./fmt.js";
 
 // ─── Constants ────────────────────────────────────────────────────────────────
 
@@ -32,6 +34,107 @@ export const SPEEDS = [
   { label: "4x",   secsPerRealSec: 480 },
   { label: "Fast", secsPerRealSec: 1800 },
 ] as const;
+
+// ─── Deterministic in-browser SIR simulator (Custom Patient Zero Sandbox) ─────
+
+function mulberry32(seed: number): () => number {
+  let a = seed >>> 0;
+  return () => {
+    a |= 0;
+    a = (a + 0x6d2b79f5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+/**
+ * Run a deterministic time-respecting SIR outbreak from any chosen Patient Zero
+ * on the real Lyon hospital contact network. If the chosen seed/t0 yields < 3
+ * secondary cases, tries higher infectivity / earlier shift contact automatically
+ * so the player always gets a fun, playable custom outbreak.
+ */
+export function simulateCustomOutbreak(
+  ward: Ward,
+  originId: number,
+  t0: number,
+  beta = 0.28,
+  seed = 42,
+): { outbreak: Outbreak; edges: InfectedEdge[] } {
+  const runOnce = (startT: number, b: number, s: number) => {
+    const rng = mulberry32(s);
+    const infected = new Map<number, number>([[originId, startT]]);
+    const edges: InfectedEdge[] = [];
+    // Simple min-priority queue sorted by contagious timestamp
+    const queue: { tContagious: number; id: number }[] = [{ tContagious: startT + LATENT_S, id: originId }];
+
+    while (queue.length > 0) {
+      queue.sort((x, y) => x.tContagious - y.tContagious);
+      const { tContagious, id } = queue.shift()!;
+      for (const c of ward.adj.get(id) ?? []) {
+        if (c.start > TOTAL_S) break;
+        if (c.start < tContagious) continue;
+        const other = c.a === id ? c.b : c.a;
+        if (infected.has(other)) continue;
+        if (rng() < b) {
+          infected.set(other, c.start);
+          edges.push({
+            outbreak: "custom",
+            from: id,
+            to: other,
+            t: c.start,
+            via_start: c.start,
+            via_end: c.end,
+          });
+          queue.push({ tContagious: c.start + LATENT_S, id: other });
+        }
+      }
+    }
+    return edges;
+  };
+
+  // Try requested params first; if person wasn't active after t0, auto-bump seed/t0 gently
+  let bestEdges = runOnce(t0, beta, seed);
+  let chosenT0 = t0;
+  let chosenBeta = beta;
+  let chosenSeed = seed;
+
+  if (bestEdges.length < 3) {
+    const contacts = ward.adj.get(originId) ?? [];
+    const firstActive = contacts.length > 0 ? Math.max(0, contacts[0].start - LATENT_S - 600) : 0;
+    const candidates: [number, number, number][] = [
+      [t0, Math.min(0.65, beta + 0.2), seed + 1],
+      [firstActive, beta, seed + 2],
+      [firstActive, Math.min(0.75, beta + 0.25), seed + 3],
+      [firstActive, 0.9, seed + 4],
+    ];
+    for (const [ct, cb, cs] of candidates) {
+      const e = runOnce(ct, cb, cs);
+      if (e.length > bestEdges.length) {
+        bestEdges = e;
+        chosenT0 = ct;
+        chosenBeta = cb;
+        chosenSeed = cs;
+      }
+      if (bestEdges.length >= 6) break;
+    }
+  }
+
+  const obId = `custom-${originId}-${chosenSeed}`;
+  const edges = bestEdges
+    .sort((a, b) => a.t - b.t)
+    .map(e => ({ ...e, outbreak: obId }));
+
+  const outbreak: Outbreak = {
+    id: obId,
+    origin: originId,
+    t0: chosenT0,
+    infected_count: edges.length,
+    beta: chosenBeta,
+    seed: chosenSeed,
+  };
+  return { outbreak, edges };
+}
 
 // ─── Mission catalogue (derived from real outbreak trees in ward.rl) ──────────
 
@@ -70,33 +173,31 @@ export function buildMissionMeta(outbreak: Outbreak, ward: Ward): MissionMeta {
   const span = firstEdge && lastEdge ? lastEdge.t - firstEdge.t : 14_400;
   const isLongWave = span > 40_000;
 
-  // ob-3 starts with the bedside patient flagging positive (forward exposure showcase);
-  // all others start with the first downstream infectee flagging positive (backward trace showcase).
   const isForwardLead = outbreak.id === "ob-3";
   const firstAlertPerson = isForwardLead || !firstEdge ? outbreak.origin : firstEdge.to;
   const firstAlertT = firstEdge
     ? Math.min(TOTAL_S - 600, firstEdge.t + (isLongWave ? 1_800 : 900))
-    : outbreak.t0 + 1_800;
+    : Math.min(TOTAL_S - 600, outbreak.t0 + 1_800);
 
-  // Start clock 6 minutes before first alert so player briefly sees the live ward
   const startT = Math.max(0, firstAlertT - 360);
-  // Allow CCTV scrub up to 8 hours into the past
   const minViewT = Math.max(0, firstAlertT - 28_800);
-  // Mission finishes cleanly shortly after last possible transmission
   const endT = Math.min(TOTAL_S, (lastEdge?.t ?? TOTAL_S) + 2_400);
-
-  // Subsequent un-quarantined cases turn symptomatic after a mission-scaled delay
   const detectDelay = isLongWave ? 21_600 : 1_800;
 
-  // Count distinct hubs (people who infect >= 2 others) to set fair quarantine budget
   const childCount = new Map<number, number>();
   for (const e of obEdges) childCount.set(e.from, (childCount.get(e.from) ?? 0) + 1);
   const hubs = [...childCount.values()].filter(c => c >= 2).length;
 
+  const originPerson = ward.byId.get(outbreak.origin);
+  const isCustom = outbreak.id.startsWith("custom-");
   const copy = MISSION_COPY[outbreak.id] ?? {
-    title: `Case · ${outbreak.id.toUpperCase()}`,
-    subtitle: "Investigate contacts and isolate the transmission hub.",
-    difficulty: "Tactical" as const,
+    title: isCustom && originPerson
+      ? `Custom · ${ROLE_LABEL[originPerson.role]} #${outbreak.origin} Zero`
+      : `Case · ${outbreak.id.toUpperCase()}`,
+    subtitle: isCustom
+      ? `Live sandbox simulation (${obEdges.length} secondary cases) — trace & contain!`
+      : "Investigate contacts and isolate the transmission hub.",
+    difficulty: isCustom ? ("Custom" as const) : ("Tactical" as const),
   };
 
   return {
@@ -119,16 +220,22 @@ export function buildMissionMeta(outbreak: Outbreak, ward: Ward): MissionMeta {
 }
 
 export function buildMissionCatalogue(ward: Ward): MissionMeta[] {
-  return ward.outbreaks.map(ob => buildMissionMeta(ob, ward));
+  return ward.outbreaks
+    .filter(ob => !ob.id.startsWith("custom-"))
+    .map(ob => buildMissionMeta(ob, ward));
 }
 
 // ─── Initial state ────────────────────────────────────────────────────────────
 
+let invCounter = 1;
+
 export function initialState(outbreak: Outbreak, ward: Ward): GameState {
   const mission = buildMissionMeta(outbreak, ward);
+  const investigationId = `inv-${outbreak.id}-${invCounter++}`;
   return {
     outbreak,
     mission,
+    investigationId,
     liveT: mission.startT,
     viewT: mission.startT,
     paused: false,
@@ -139,6 +246,7 @@ export function initialState(outbreak: Outbreak, ward: Ward): GameState {
     swabbed: new Map(),
     quarantined: new Map(),
     traceOverlay: null,
+    queryHighlights: new Set(),
     poppedAverted: new Set(),
     alerts: [],
     banner: {
@@ -158,10 +266,6 @@ export function edgeKey(e: InfectedEdge): string {
   return `${e.from}-${e.to}`;
 }
 
-/**
- * Given the player's current quarantines (personId → quarantinedAtT),
- * recompute which transmissions in the outbreak tree still occur vs. are AVERTED.
- */
 export function computeTimelineOutcomes(
   ward: Ward,
   outbreak: Outbreak,
@@ -190,14 +294,6 @@ export function computeTimelineOutcomes(
   return { activeEdges, avertedEdges, infectedAt, avertedPeople };
 }
 
-/**
- * Simulate a flat Direct-Only (1-hop badge list) policy on the same mission
- * for the end-of-mission Timeline Comparison scorecard.
- *
- * When a symptomatic case is detected, the badge system waits 1 hour (report
- * turnaround) and isolates up to 3 direct contacts with >= 60s cumulative contact
- * in the prior 24h (capped at 6 total isolations, no backward-source ranking).
- */
 export function computeDirectOnlyBaseline(
   ward: Ward,
   outbreak: Outbreak,
@@ -208,7 +304,6 @@ export function computeDirectOnlyBaseline(
   const REPORT_LAG_S = 3_600;
   const MAX_ISOLATIONS = 6;
 
-  // Iterate detection waves until stable
   for (let pass = 0; pass < 4; pass++) {
     const outcomes = computeTimelineOutcomes(ward, outbreak, badgeQuarantined);
     const detections: { id: number; t: number }[] = [
@@ -227,13 +322,11 @@ export function computeDirectOnlyBaseline(
       const actT = det.t + REPORT_LAG_S;
       if (actT > mission.endT) continue;
 
-      // Isolate the detected person themselves first
       if (!badgeQuarantined.has(det.id)) {
         badgeQuarantined.set(det.id, actT);
         changed = true;
       }
 
-      // Direct 1-hop contacts >= 60s in past 24h (flat badge report — no time-respecting source ranking)
       const durByPartner = new Map<number, number>();
       for (const c of ward.adj.get(det.id) ?? []) {
         if (c.start > det.t || c.end < det.t - 86_400) continue;
@@ -257,23 +350,17 @@ export function computeDirectOnlyBaseline(
   }
 
   const finalOut = computeTimelineOutcomes(ward, outbreak, badgeQuarantined);
-  // Count cases (infected people including origin)
   const cases = Math.min(obEdges.length + 1, finalOut.infectedAt.size);
   return { cases, quarantined: badgeQuarantined.size };
 }
 
 // ─── Derived queries & clinical status ────────────────────────────────────────
 
-/** True clinical status of a person at timestamp t (used by Rapid Swab). */
-export function clinicalStatusAt(
-  infectedAt: number | null,
-  t: number,
-): SwabStatus {
+export function clinicalStatusAt(infectedAt: number | null, t: number): SwabStatus {
   if (infectedAt === null || infectedAt > t) return "clean";
   return t >= infectedAt + LATENT_S ? "contagious" : "incubating";
 }
 
-/** All known positive people (detected via symptoms OR swabbed positive). */
 export function knownPositives(state: GameState): Map<number, number> {
   const res = new Map<number, number>();
   for (const [id, t] of state.detected) res.set(id, t);
@@ -285,7 +372,6 @@ export function knownPositives(state: GameState): Map<number, number> {
   return res;
 }
 
-/** Next interesting event timestamp > liveT (for "Skip Quiet Hours"). */
 export function nextEventTime(state: GameState, ward: Ward): number {
   const { mission, outbreak, liveT, quarantined, detected, poppedAverted } = state;
   const outcomes = computeTimelineOutcomes(ward, outbreak, quarantined);
@@ -315,11 +401,6 @@ function pushAlert(alerts: AlertEvent[], evt: AlertEvent): AlertEvent[] {
   return [evt, ...alerts].slice(0, 8);
 }
 
-/**
- * Advance liveT by `deltaSimS` simulated seconds.
- * Auto-pauses on new positive case alerts and pops mint AVERTED shields
- * as liveT crosses severed transmission timestamps.
- */
 export function advanceClock(
   state: GameState,
   ward: Ward,
@@ -342,14 +423,12 @@ export function advanceClock(
   let lastRefreshDay = state.lastRefreshDay;
   let over = false;
 
-  // 1. Check daily swab refresh (+1 swab when entering a new hospital day)
   const newDay = Math.floor(targetT / 86_400);
   if (newDay > lastRefreshDay) {
     budget = { ...budget, swabs: Math.min(8, budget.swabs + 1) };
     lastRefreshDay = newDay;
   }
 
-  // 2. Check averted edges crossed between liveT and targetT
   for (const e of outcomes.avertedEdges) {
     const key = edgeKey(e);
     if (!poppedAverted.has(key) && e.t <= targetT) {
@@ -366,7 +445,6 @@ export function advanceClock(
     }
   }
 
-  // 3. Find earliest un-detected symptomatic alert occurring in (liveT, targetT]
   const pendingAlerts: { id: number; t: number; isFirst: boolean }[] = [];
   if (!detected.has(mission.firstAlertPerson) && mission.firstAlertT <= targetT) {
     pendingAlerts.push({ id: mission.firstAlertPerson, t: mission.firstAlertT, isFirst: true });
@@ -374,7 +452,6 @@ export function advanceClock(
   for (const e of outcomes.activeEdges) {
     if (e.to === mission.firstAlertPerson) continue;
     const detT = e.t + mission.detectDelay;
-    // Don't interrupt with an alert for someone the player already swabbed or quarantined
     if (
       !detected.has(e.to) &&
       !state.quarantined.has(e.to) &&
@@ -396,7 +473,7 @@ export function advanceClock(
     const hint = first.isFirst
       ? (mission.id === "ob-3"
         ? `Select Relate Graph Trace and click ${ROLE_LABEL[p.role]} #${p.id} to find who they exposed.`
-        : `Select Relate Graph Trace and click ${ROLE_LABEL[p.role]} #${p.id} to trace backward to the source.`)
+        : `Select Relate Graph Trace and click ${ROLE_LABEL[p.role]} #${p.id} to trace 2-hop chains backward.`)
       : `New wave! ${ROLE_LABEL[p.role]} #${p.id} just tested POSITIVE. Trace & isolate the carrier.`;
     banner = { text: hint, tone: "alert" };
     alerts = pushAlert(alerts, {
@@ -408,11 +485,9 @@ export function advanceClock(
     });
   }
 
-  // 4. End of mission check
   if (nextLiveT >= mission.endT && !paused) {
     over = true;
     paused = true;
-    // Mark all averted edges popped for final visual clarity
     if (outcomes.avertedEdges.length > 0) {
       poppedAverted = new Set(poppedAverted);
       for (const e of outcomes.avertedEdges) poppedAverted.add(edgeKey(e));
@@ -438,7 +513,6 @@ export function advanceClock(
   };
 }
 
-/** Scrub CCTV playback cursor (clamped to [minViewT, liveT] during play, or full span in replay). */
 export function setViewTime(state: GameState, targetViewT: number): GameState {
   const maxT = state.replayMode ? state.mission.endT : state.liveT;
   const clamped = Math.max(state.mission.minViewT, Math.min(maxT, targetViewT));
@@ -450,7 +524,6 @@ export function setActiveTool(state: GameState, tool: GameState["activeTool"]): 
   return { ...state, activeTool: state.activeTool === tool ? null : tool };
 }
 
-/** Apply Rapid Swab result returned by Relate WASM `scan` query. */
 export function applySwab(
   state: GameState,
   ward: Ward,
@@ -459,7 +532,6 @@ export function applySwab(
   cypherEntry: CypherLogEntry,
 ): GameState {
   if (state.over || state.budget.swabs <= 0) return state;
-  // Also cross-check against current timeline (if person was saved by an earlier quarantine, they are CLEAN!)
   const outcomes = computeTimelineOutcomes(ward, state.outbreak, state.quarantined);
   const actualInfAt = outcomes.infectedAt.has(personId) ? infectedAtFromDb : null;
   const status = clinicalStatusAt(actualInfAt, state.liveT);
@@ -492,50 +564,30 @@ export function applySwab(
   };
 }
 
-/** Apply Relate Graph Trace (backward source + forward exposure ribbons). */
-export function applyTrace(
+/** Apply multi-hop Relate Graph Trace ribbons (Hop 1 solid + Hop 2–3 indirect chains). */
+export function applyTraceRibbons(
   state: GameState,
   ward: Ward,
   anchorId: number,
-  backwardRows: BackwardTraceRow[],
-  forwardRows: ForwardExposureRow[],
+  ribbons: TraceRibbon[],
   cypherEntry: CypherLogEntry,
 ): GameState {
   if (state.over || state.budget.traces <= 0) return state;
 
-  const ribbons: TraceRibbon[] = [];
-  const topSource = backwardRows[0] ?? null;
-
-  for (let i = 0; i < backwardRows.length; i++) {
-    const r = backwardRows[i];
-    ribbons.push({
-      kind: "backward",
-      fromId: r.person_id,
-      toId: anchorId,
-      contactT: r.latest_contact,
-      durationS: r.total_contact_s,
-      casesReached: r.cases_reached,
-      isTopSource: i === 0,
-    });
-  }
-
-  for (const r of forwardRows) {
-    // Avoid duplicating a person already highlighted in backward ribbons
-    if (backwardRows.some(b => b.person_id === r.person_id)) continue;
-    ribbons.push({
-      kind: "forward",
-      fromId: anchorId,
-      toId: r.person_id,
-      contactT: r.first_exposure,
-      durationS: r.total_contact_s,
-      casesReached: 1,
-    });
-  }
-
+  const topBack = ribbons.find(r => r.kind === "backward" && r.isTopSource)
+    ?? ribbons.find(r => r.kind === "backward")
+    ?? null;
+  const hop2Count = ribbons.filter(r => r.hop >= 2).length;
   const anchor = ward.byId.get(anchorId)!;
-  const topMsg = topSource
-    ? `Likely source: ${ROLE_LABEL[topSource.role]} #${topSource.person_id} (${topSource.cases_reached} case${topSource.cases_reached > 1 ? "s" : ""} reached). Swab to verify!`
-    : `Exposed contacts highlighted from ${ROLE_LABEL[anchor.role]} #${anchorId}. Swab high-duration contacts!`;
+
+  let msg: string;
+  if (topBack) {
+    const p = ward.byId.get(topBack.fromId)!;
+    const hopNote = hop2Count > 0 ? ` (+${hop2Count} Hop-2 chain link${hop2Count > 1 ? "s" : ""})` : "";
+    msg = `Likely source: ${ROLE_LABEL[p.role]} #${topBack.fromId} (${topBack.casesReached} case${topBack.casesReached > 1 ? "s" : ""} reached)${hopNote}. Swab to verify!`;
+  } else {
+    msg = `Exposed contacts traced from ${ROLE_LABEL[anchor.role]} #${anchorId} (${ribbons.length} link${ribbons.length === 1 ? "" : "s"}). Swab top contacts!`;
+  }
 
   return {
     ...state,
@@ -545,15 +597,14 @@ export function applyTrace(
       anchorId,
       atT: state.liveT,
       ribbons,
-      topSourceId: topSource?.person_id ?? null,
-      topSourceCases: topSource?.cases_reached ?? 0,
+      topSourceId: topBack?.fromId ?? null,
+      topSourceCases: topBack?.casesReached ?? 0,
     },
-    banner: { text: topMsg, tone: "info" },
+    banner: { text: msg, tone: "info" },
     lastCypher: cypherEntry,
   };
 }
 
-/** Apply Quarantine at NOW (`liveT`). */
 export function applyQuarantine(
   state: GameState,
   ward: Ward,
@@ -589,18 +640,66 @@ export function applyQuarantine(
   };
 }
 
-/** Evaluate end-of-mission (or live) Policy Shootout benchmark. */
+/** Generate a clinical "Test & Isolate" CSV list from the current investigation. */
+export function buildExposureCsv(state: GameState, ward: Ward): string {
+  const header = "person_id,role,category,hop,contact_time,cumulative_seconds,clinical_status,recommendation";
+  const rows: string[] = [header];
+  const seen = new Set<number>();
+
+  const statusOf = (id: number) => {
+    if (state.quarantined.has(id)) return "quarantined";
+    if (state.detected.has(id)) return "positive_symptomatic";
+    const sw = state.swabbed.get(id);
+    if (sw) return sw.status;
+    return "unscreened";
+  };
+
+  // 1. Confirmed positives first
+  for (const [id, detT] of state.detected) {
+    const p = ward.byId.get(id)!;
+    rows.push(`${id},${p.role},confirmed_case,0,"${fmtTime(detT)}",0,${statusOf(id)},Isolate & Trace`);
+    seen.add(id);
+  }
+
+  // 2. Active multi-hop trace candidates (ordered by hop then duration)
+  if (state.traceOverlay) {
+    const sorted = [...state.traceOverlay.ribbons].sort((a, b) => a.hop - b.hop || b.durationS - a.durationS);
+    for (const r of sorted) {
+      const targetId = r.kind === "backward" ? r.fromId : r.toId;
+      if (seen.has(targetId)) continue;
+      seen.add(targetId);
+      const p = ward.byId.get(targetId)!;
+      const cat = r.kind === "backward" ? "likely_source" : "exposed_contact";
+      const rec = r.isTopSource
+        ? "Priority Swab & Isolate"
+        : r.hop === 1
+          ? "Rapid Swab"
+          : "Secondary Exposure Watch";
+      rows.push(`${targetId},${p.role},${cat},${r.hop},"${fmtTime(r.contactT)}",${r.durationS},${statusOf(targetId)},${rec}`);
+    }
+  }
+
+  // 3. Any other swabbed or quarantined people
+  for (const [id, rec] of state.swabbed) {
+    if (seen.has(id)) continue;
+    seen.add(id);
+    const p = ward.byId.get(id)!;
+    rows.push(`${id},${p.role},swabbed,1,"${fmtTime(rec.atT)}",0,${statusOf(id)},${rec.status === "clean" ? "Cleared" : "Isolate"}`);
+  }
+
+  return rows.join("\n") + "\n";
+}
+
 export function evaluateBenchmark(state: GameState, ward: Ward): PolicyBenchmark {
   const obEdges = [...(ward.truth.get(state.outbreak.id)?.values() ?? [])];
   const baselineSecondary = obEdges.length;
-  const baselineCases = baselineSecondary + 1; // includes Patient Zero
+  const baselineCases = baselineSecondary + 1;
 
   const outcomes = computeTimelineOutcomes(ward, state.outbreak, state.quarantined);
   const yourAverted = outcomes.avertedEdges.length;
   const yourCases = outcomes.infectedAt.size;
   const yourQuarantined = state.quarantined.size;
 
-  // Count how many quarantined people were never infected in the unmitigated outbreak
   const truthInfected = new Set<number>([state.outbreak.origin, ...obEdges.map(e => e.to)]);
   let unnecessaryQuarantines = 0;
   for (const qId of state.quarantined.keys()) {

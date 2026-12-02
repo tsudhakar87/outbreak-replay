@@ -3,13 +3,14 @@
  * Called once on startup in the main thread; the result is passed
  * into every pure game function and the Three.js renderer.
  */
-import type { Ward, WardJson, Role } from "./types.js";
+import type { InfectedEdge, Outbreak, Ward, WardJson, Role } from "./types.js";
 
 export function buildWard(json: WardJson): Ward {
   const people = json.people.map(p => ({ id: p.id, role: p.role as Role }));
   const contacts = json.contacts;
-  const outbreaks = json.outbreaks;
-  const infected = json.infected;
+  const outbreaks = [...json.outbreaks];
+  const infected = [...json.infected];
+  const policyRuns = json.policyRuns ?? [];
 
   const byId = new Map(people.map(p => [p.id, p]));
 
@@ -26,5 +27,20 @@ export function buildWard(json: WardJson): Ward {
   for (const ob of outbreaks) truth.set(ob.id, new Map());
   for (const e of infected)   truth.get(e.outbreak)!.set(e.to, e);
 
-  return { people, contacts, outbreaks, infected, byId, adj, truth };
+  return { people, contacts, outbreaks, infected, policyRuns, byId, adj, truth };
+}
+
+/** Register a live custom sandbox outbreak into the in-memory Ward index. */
+export function registerCustomOutbreakInWard(
+  ward: Ward,
+  outbreak: Outbreak,
+  edges: InfectedEdge[],
+): void {
+  const idx = ward.outbreaks.findIndex(o => o.id === outbreak.id);
+  if (idx >= 0) ward.outbreaks[idx] = outbreak;
+  else ward.outbreaks.push(outbreak);
+
+  const edgeMap = new Map<number, InfectedEdge>();
+  for (const e of edges) edgeMap.set(e.to, e);
+  ward.truth.set(outbreak.id, edgeMap);
 }

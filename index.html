@@ -103,6 +103,15 @@
       background: rgba(25, 36, 56, 0.92); color: var(--gold);
       border-color: rgba(255, 209, 92, 0.6); font-size: 11px;
     }
+    .pin-query {
+      background: rgba(12, 34, 48, 0.94); color: #5bf0ff;
+      border-color: rgba(56, 232, 255, 0.78);
+      box-shadow: 0 0 14px rgba(56, 232, 255, 0.45);
+    }
+    .hop-tag {
+      background: rgba(255, 209, 92, 0.2); color: #ffe799;
+      padding: 1px 4px; border-radius: 4px; font-size: 9px; font-weight: 800;
+    }
     .pin-hover {
       background: rgba(15, 22, 38, 0.94); color: var(--cream);
       border-color: rgba(255, 255, 255, 0.35); font-size: 12px;
@@ -360,10 +369,10 @@
       font-family: var(--font-mono); font-size: 11px;
     }
 
-    /* Bottom-Right Collapsible Relate Cypher Drawer */
+    /* Bottom-Right Interactive Relate Cypher Explorer */
     .hud-cypher {
       position: absolute; bottom: 18px; right: 20px;
-      width: 410px; max-width: calc(100vw - 40px);
+      width: 450px; max-width: calc(100vw - 40px);
       display: flex; flex-direction: column; align-items: flex-end;
     }
     .cypher-toggle {
@@ -382,36 +391,134 @@
     }
     .cypher-panel {
       width: 100%; margin-bottom: 8px;
-      background: rgba(13, 20, 36, 0.95); backdrop-filter: blur(14px);
-      border: 1px solid rgba(95, 212, 224, 0.35); border-radius: 14px;
+      background: rgba(13, 20, 36, 0.96); backdrop-filter: blur(14px);
+      border: 1px solid rgba(95, 212, 224, 0.38); border-radius: 14px;
       padding: 12px 13px; display: none; flex-direction: column; gap: 8px;
-      box-shadow: 0 14px 36px rgba(0, 0, 0, 0.55);
+      box-shadow: 0 14px 36px rgba(0, 0, 0, 0.58);
     }
     .cypher-panel.open { display: flex; }
     .cypher-panel-head {
-      display: flex; align-items: center; justify-content: space-between;
-      font-size: 11px; font-weight: 800; letter-spacing: 0.06em; color: var(--gold);
+      display: flex; align-items: center; justify-content: space-between; gap: 6px;
+      font-size: 11px; font-weight: 800; letter-spacing: 0.05em; color: var(--gold);
     }
+    .cypher-head-btns { display: flex; gap: 5px; }
     .cypher-copy-btn {
-      background: rgba(95, 212, 224, 0.16); border: 1px solid rgba(95, 212, 224, 0.4);
+      background: rgba(95, 212, 224, 0.14); border: 1px solid rgba(95, 212, 224, 0.38);
       color: var(--cyan); font-size: 10px; font-weight: 700;
       padding: 3px 8px; border-radius: 7px; cursor: pointer;
     }
     .cypher-copy-btn:hover { background: rgba(95, 212, 224, 0.28); }
-    .cypher-code {
-      font-family: var(--font-mono); font-size: 11px; line-height: 1.48;
-      color: #dbe8f8; background: rgba(6, 10, 18, 0.72);
-      border-radius: 9px; padding: 9px 10px; overflow-x: auto;
-      white-space: pre; max-height: 185px; overflow-y: auto;
-      user-select: text;
+    .cypher-run-btn {
+      background: linear-gradient(180deg, #52d99a, #33b077);
+      border: 1px solid #82f0bc; color: #0b2419;
+      font-size: 10.5px; font-weight: 800; padding: 3px 10px; border-radius: 7px; cursor: pointer;
     }
-    .cypher-code .kw  { color: #ff9e64; font-weight: 600; }
-    .cypher-code .var { color: #7dcfff; }
-    .cypher-code .lbl { color: #7ee0c3; }
+    .cypher-presets {
+      display: flex; flex-wrap: wrap; gap: 5px;
+    }
+    .preset-pill {
+      background: rgba(255, 255, 255, 0.07); border: 1px solid rgba(255, 255, 255, 0.14);
+      color: #cfe0f5; font-size: 10px; font-weight: 700;
+      padding: 3px 8px; border-radius: 999px; cursor: pointer; transition: all 0.12s;
+    }
+    .preset-pill:hover { background: rgba(95, 212, 224, 0.2); border-color: var(--cyan); color: #fff; }
+    .cypher-editor {
+      width: 100%; min-height: 106px; max-height: 170px; resize: vertical;
+      font-family: var(--font-mono); font-size: 11px; line-height: 1.45;
+      color: #dbe8f8; background: rgba(6, 10, 18, 0.8);
+      border: 1px solid rgba(255, 255, 255, 0.14); border-radius: 9px;
+      padding: 8px 10px; outline: none; user-select: text;
+    }
+    .cypher-editor:focus { border-color: var(--cyan); }
     .cypher-params {
       font-family: var(--font-mono); font-size: 10px; color: var(--muted);
       white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
     }
+    .cypher-err {
+      font-family: var(--font-mono); font-size: 10.5px; color: #ff9494;
+      background: rgba(255, 90, 95, 0.14); border-radius: 7px; padding: 6px 8px;
+      display: none;
+    }
+    .cypher-table-wrap {
+      max-height: 130px; overflow: auto; border-radius: 8px;
+      border: 1px solid rgba(255, 255, 255, 0.1); display: none;
+    }
+    .cypher-table {
+      width: 100%; border-collapse: collapse; font-family: var(--font-mono); font-size: 10px;
+    }
+    .cypher-table th {
+      position: sticky; top: 0; background: #182540; color: var(--gold);
+      text-align: left; padding: 4px 7px; font-weight: 700;
+    }
+    .cypher-table td {
+      padding: 4px 7px; border-top: 1px solid rgba(255, 255, 255, 0.07); color: #d9e6f7;
+    }
+    .cypher-hit-bar {
+      display: none; align-items: center; justify-content: space-between;
+      font-size: 10.5px; color: #5bf0ff; background: rgba(56, 232, 255, 0.1);
+      border: 1px solid rgba(56, 232, 255, 0.35); border-radius: 8px; padding: 4px 8px;
+    }
+
+    /* ── Custom Outbreak Sandbox Bar ──────────────────────────────────────── */
+    #sandbox-bar {
+      position: absolute; top: 18px; left: 50%; transform: translateX(-50%); z-index: 28;
+      display: none; flex-direction: column; align-items: center; gap: 8px;
+      background: rgba(18, 28, 48, 0.95); backdrop-filter: blur(12px);
+      border: 1px solid rgba(255, 100, 100, 0.55); border-radius: 16px;
+      padding: 12px 18px; box-shadow: 0 14px 36px rgba(0, 0, 0, 0.55);
+      min-width: 500px; max-width: 92vw;
+    }
+    #sandbox-bar.open { display: flex; }
+    .sb-title { font-size: 14px; font-weight: 800; color: #ff9a9a; }
+    .sb-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; justify-content: center; }
+    .sb-lbl { font-size: 11px; color: var(--muted); font-weight: 700; }
+    .sb-pill {
+      background: rgba(255, 255, 255, 0.08); border: 1px solid rgba(255, 255, 255, 0.16);
+      color: var(--cream); font-size: 11.5px; font-weight: 700;
+      padding: 4px 10px; border-radius: 999px; cursor: pointer;
+    }
+    .sb-pill.active { background: var(--coral); border-color: #ffb3b3; color: #fff; }
+    .sb-hint { font-size: 12px; color: var(--cream); }
+
+    /* ── Evidence Lab Modal ───────────────────────────────────────────────── */
+    #evidence-modal {
+      position: absolute; inset: 0; z-index: 40;
+      display: none; align-items: center; justify-content: center;
+      background: rgba(10, 16, 30, 0.82);
+      padding: 20px;
+    }
+    #evidence-modal.open { display: flex; }
+    .ev-card {
+      width: 580px; max-width: 100%;
+      background: rgba(18, 28, 48, 0.97);
+      border: 1px solid rgba(95, 212, 224, 0.35); border-radius: 20px;
+      padding: 24px 26px; box-shadow: 0 24px 64px rgba(0, 0, 0, 0.65);
+      display: flex; flex-direction: column; gap: 15px;
+    }
+    .ev-kpis {
+      display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px;
+    }
+    .ev-kpi {
+      background: rgba(255, 255, 255, 0.05); border: 1px solid rgba(255, 255, 255, 0.12);
+      border-radius: 12px; padding: 10px 12px; display: flex; flex-direction: column; gap: 3px;
+    }
+    .ev-kpi-val { font-family: var(--font-mono); font-size: 20px; font-weight: 800; }
+    .ev-kpi-lbl { font-size: 10.5px; color: var(--muted); }
+    .ms-extra-row {
+      display: flex; gap: 8px;
+    }
+    .ms-extra-btn {
+      flex: 1; padding: 10px 12px; border-radius: 12px;
+      background: rgba(95, 212, 224, 0.12); border: 1px solid rgba(95, 212, 224, 0.38);
+      color: var(--cyan); font-size: 12.5px; font-weight: 700; cursor: pointer;
+      transition: all 0.15s;
+    }
+    .ms-extra-btn:hover { background: rgba(95, 212, 224, 0.24); color: #fff; }
+    .ms-extra-btn.sandbox {
+      background: rgba(255, 100, 100, 0.14); border-color: rgba(255, 100, 100, 0.42); color: #ff9c9c;
+    }
+    .ms-extra-btn.sandbox:hover { background: rgba(255, 100, 100, 0.26); color: #fff; }
+    .diff-Custom { background: rgba(95, 212, 224, 0.22); color: var(--cyan); }
 
     /* ── Mission Select Modal (floats over live 3D ward!) ─────────────────── */
     #mission-select {
@@ -534,8 +641,10 @@
   <div id="app">
     <div id="scene-mount"></div>
     <div id="hud"></div>
+    <div id="sandbox-bar"></div>
     <div id="mission-select"></div>
     <div id="debrief-modal"></div>
+    <div id="evidence-modal"></div>
   </div>
 
   <script type="module" src="/src/main.ts"></script>

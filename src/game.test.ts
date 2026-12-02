@@ -1,13 +1,14 @@
 import { describe, expect, it } from "vitest";
 import fs from "node:fs";
 import path from "node:path";
-import { buildWard } from "./ward.js";
+import { buildWard, registerCustomOutbreakInWard } from "./ward.js";
 import { buildChoreography, computeWardFrame, BEDS } from "./choreography.js";
 import {
   advanceClock,
   applyQuarantine,
   applySwab,
-  applyTrace,
+  applyTraceRibbons,
+  buildExposureCsv,
   buildMissionCatalogue,
   computeDirectOnlyBaseline,
   computeTimelineOutcomes,
@@ -15,6 +16,7 @@ import {
   initialState,
   nextEventTime,
   setViewTime,
+  simulateCustomOutbreak,
 } from "./game.js";
 import type { WardJson } from "./types.js";
 
@@ -49,7 +51,6 @@ describe("Ward Choreography (real Lyon dataset)", () => {
   });
 
   it("moves quarantined people into the Isolation Room and halts their live contacts", () => {
-    // NUR-1114 has active contacts around t = 335_240
     const q = new Map<number, number>([[1114, 330_000]]);
     const frame = computeWardFrame(ward, choreo, 335_240, q, new Set());
     const p = frame.poses.get(1114)!;
@@ -59,11 +60,12 @@ describe("Ward Choreography (real Lyon dataset)", () => {
   });
 });
 
-describe("Live Shift Commander Engine (all 5 real missions)", () => {
+describe("Live Shift Commander Engine (all 5 real missions + multi-hop + sandbox)", () => {
   const catalogue = buildMissionCatalogue(ward);
 
-  it("builds valid missions for all 5 outbreaks", () => {
+  it("builds valid missions for all 5 outbreaks and loads 150 PolicyRuns", () => {
     expect(catalogue.length).toBe(5);
+    expect(ward.policyRuns.length).toBe(150);
     for (const m of catalogue) {
       expect(m.startT).toBeLessThan(m.firstAlertT);
       expect(m.firstAlertT).toBeLessThan(m.endT);
@@ -84,13 +86,12 @@ describe("Live Shift Commander Engine (all 5 real missions)", () => {
   });
 
   it("achieves Gold (>=75% averted) on every mission when isolating the true hub at first alert", () => {
-    // True optimal hub(s) per mission when isolated right at firstAlertT:
     const optimalTargets: Record<string, number[]> = {
-      "ob-1": [1114],          // Nurse zero
-      "ob-2": [1168],          // Doctor zero (prevents both twin hubs!)
-      "ob-3": [1109],          // Incubating nurse exposed by PAT-1320
-      "ob-4": [1209, 1098, 1391], // Admin zero + reception partner + positive patient hub
-      "ob-5": [1109],          // Night-shift nurse zero
+      "ob-1": [1114],
+      "ob-2": [1168],
+      "ob-3": [1109],
+      "ob-4": [1209, 1098, 1391],
+      "ob-5": [1109],
     };
 
     for (const ob of ward.outbreaks) {
@@ -99,7 +100,6 @@ describe("Live Shift Commander Engine (all 5 real missions)", () => {
       for (const targetId of optimalTargets[ob.id]) {
         s = applyQuarantine(s, ward, targetId);
       }
-      // Advance to end of mission
       s = { ...s, paused: false };
       let guard = 0;
       while (!s.over && guard++ < 50) {
@@ -118,27 +118,34 @@ describe("Live Shift Commander Engine (all 5 real missions)", () => {
     const ob = ward.outbreaks.find(o => o.id === "ob-1")!;
     let s = initialState(ob, ward);
     s = advanceClock(s, ward, s.mission.firstAlertT - s.liveT + 60);
-    // Quarantine NUR-1114 at D4 20:20 before she infects MED-1152 at 20:45
     s = applyQuarantine(s, ward, 1114);
     s = { ...s, liveT: 336_000 };
     const swabbed = applySwab(s, ward, 1152, 333_940, dummyCypher);
     expect(swabbed.swabbed.get(1152)?.status).toBe("clean");
   });
 
-  it("applies trace ribbons and respects CCTV view clamping", () => {
+  it("applies 2-hop trace ribbons, respects CCTV clamping, and exports Exposure CSV", () => {
     const ob = ward.outbreaks.find(o => o.id === "ob-2")!;
     let s = initialState(ob, ward);
     s = advanceClock(s, ward, s.mission.firstAlertT - s.liveT + 60);
-    s = applyTrace(
+    s = applyTraceRibbons(
       s,
       ward,
       1385,
-      [{ person_id: 1168, role: "MED", cases_reached: 1, latest_contact: 248_900, total_contact_s: 100 }],
-      [],
+      [
+        { kind: "backward", hop: 1, fromId: 1168, toId: 1385, contactT: 248_900, durationS: 100, casesReached: 1, isTopSource: true },
+        { kind: "backward", hop: 2, fromId: 1130, toId: 1168, contactT: 240_000, durationS: 80, casesReached: 1 },
+      ],
       dummyCypher,
     );
     expect(s.traceOverlay?.topSourceId).toBe(1168);
+    expect(s.traceOverlay?.ribbons.some(r => r.hop === 2)).toBe(true);
     expect(s.budget.traces).toBe(s.mission.budgets.traces - 1);
+
+    const csv = buildExposureCsv(s, ward);
+    expect(csv).toContain("person_id,role,category,hop");
+    expect(csv).toContain("1168,MED,likely_source,1");
+    expect(csv).toContain("1130,MED,likely_source,2");
 
     const scrubbedFuture = setViewTime(s, s.liveT + 99_999);
     expect(scrubbedFuture.viewT).toBe(s.liveT);
@@ -146,8 +153,18 @@ describe("Live Shift Commander Engine (all 5 real missions)", () => {
     expect(scrubbedPast.viewT).toBe(s.liveT - 3_600);
   });
 
+  it("simulates a playable Custom Patient Zero sandbox outbreak on the real contact graph", () => {
+    const { outbreak, edges } = simulateCustomOutbreak(ward, 1115, 86_400, 0.3, 17);
+    expect(outbreak.origin).toBe(1115);
+    expect(edges.length).toBeGreaterThanOrEqual(3);
+    registerCustomOutbreakInWard(ward, outbreak, edges);
+    const s = initialState(outbreak, ward);
+    expect(s.mission.difficulty).toBe("Custom");
+    expect(s.mission.firstAlertT).toBeGreaterThan(s.mission.startT);
+  });
+
   it("computes Direct-Only Policy baseline cleanly for all 5 missions", () => {
-    for (const ob of ward.outbreaks) {
+    for (const ob of ward.outbreaks.filter(o => !o.id.startsWith("custom-"))) {
       const s = initialState(ob, ward);
       const base = computeDirectOnlyBaseline(ward, ob, s.mission);
       const full = computeTimelineOutcomes(ward, ob, new Map());

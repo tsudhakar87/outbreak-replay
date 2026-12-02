@@ -17,7 +17,7 @@ export interface Contact {
 }
 
 export interface Outbreak {
-  id: string;       // "ob-1" … "ob-5"
+  id: string;       // "ob-1" … "ob-5" or "custom-..."
   origin: number;   // person id of patient zero
   t0: number;       // infection time of patient zero (seconds)
   infected_count: number;
@@ -34,12 +34,33 @@ export interface InfectedEdge {
   via_end: number;
 }
 
+export interface PolicyRun {
+  seed: number;
+  origin: number;
+  t0: number;
+  policy: "none" | "direct" | "graph";
+  infected: number;
+  quarantined: number;
+  averted: number;
+}
+
+export interface PolicyShootoutRow {
+  policy: string;
+  runs: number;
+  avg_infected: number;
+  avg_averted: number;
+  avg_quarantined: number;
+  total_averted: number;
+  total_quarantined: number;
+}
+
 /** Pre-built derived data for fast in-memory access (layout, status checks). */
 export interface Ward {
   people: Person[];
   contacts: Contact[];
   outbreaks: Outbreak[];
   infected: InfectedEdge[];
+  policyRuns: PolicyRun[];
   byId: Map<number, Person>;
   /** person id → contacts sorted by start */
   adj: Map<number, Contact[]>;
@@ -61,6 +82,7 @@ export interface SwabRecord {
 
 export interface TraceRibbon {
   kind: "backward" | "forward";
+  hop: 1 | 2 | 3;
   fromId: number;
   toId: number;
   contactT: number;
@@ -81,7 +103,7 @@ export interface MissionMeta {
   id: string;
   title: string;
   subtitle: string;
-  difficulty: "Intro" | "Tactical" | "Hard";
+  difficulty: "Intro" | "Tactical" | "Hard" | "Custom";
   startT: number;
   minViewT: number;
   endT: number;
@@ -127,17 +149,20 @@ export interface CypherLogEntry {
   params: unknown;
   elapsedMs: number;
   cliCommand: string;
+  rows?: Record<string, unknown>[];
 }
 
 export interface GameState {
   outbreak: Outbreak;
   mission: MissionMeta;
+  /** Unique id for the live (:Investigation) node written back into Relate WASM */
+  investigationId: string;
   /** Real hospital clock ("NOW") — interventions take effect here */
   liveT: number;
   /** CCTV playback cursor (<= liveT) — freely scrubbable into the past */
   viewT: number;
   paused: boolean;
-  /** Simulated seconds per real second (e.g., 60 = 1x, 240 = 4x, 900 = Fast) */
+  /** Simulated seconds per real second (e.g., 120 = 1x, 480 = 4x, 1800 = Fast) */
   speed: number;
   activeTool: ToolId;
   budget: { swabs: number; quarantines: number; traces: number };
@@ -147,8 +172,10 @@ export interface GameState {
   swabbed: Map<number, SwabRecord>;
   /** People quarantined by the player (id → quarantinedAtT) */
   quarantined: Map<number, number>;
-  /** Active Relate Graph Trace overlay (golden backward + coral forward ribbons) */
+  /** Active Relate Graph Trace overlay (multi-hop golden backward + coral forward ribbons) */
   traceOverlay: TraceOverlay | null;
+  /** Person ids highlighted in electric cyan from an interactive Cypher Explorer query */
+  queryHighlights: Set<number>;
   /** Set of averted edge keys (`from-to`) already popped as shield notifications */
   poppedAverted: Set<string>;
   /** Recent toast/event feed (newest first) */
@@ -159,7 +186,7 @@ export interface GameState {
   over: boolean;
   /** True when viewing the post-mission full replay */
   replayMode: boolean;
-  /** Last executed Relate Cypher query for the collapsible drawer */
+  /** Last executed Relate Cypher query for the collapsible explorer drawer */
   lastCypher: CypherLogEntry | null;
   /** Day index last granted a daily swab refresh */
   lastRefreshDay: number;
@@ -170,6 +197,7 @@ export interface GameState {
 export interface BackwardTraceRow {
   person_id: number;
   role: string;
+  via_id?: number;
   cases_reached: number;
   latest_contact: number;
   total_contact_s: number;
@@ -178,8 +206,9 @@ export interface BackwardTraceRow {
 export interface ForwardExposureRow {
   person_id: number;
   role: string;
+  via_id?: number;
   first_exposure: number;
-  last_exposure: number;
+  last_exposure?: number;
   total_contact_s: number;
 }
 
@@ -188,7 +217,16 @@ export type WorkerCmd =
   | { cmd: "observe";   payload: { personId: number } }
   | { cmd: "scan";      payload: { personId: number; outbreakId: string } }
   | { cmd: "backward-trace"; payload: { cases: { id: number; t: number }[]; windowStart: number; excluded: number[] } }
+  | { cmd: "backward-trace-step"; payload: { frontier: { id: number; t: number; case_id: number }[]; windowStart: number; excluded: number[] } }
   | { cmd: "forward-exposure"; payload: { personId: number; since: number; until: number; excluded: number[] } }
+  | { cmd: "forward-exposure-step"; payload: { frontier: { id: number; t: number }[]; until: number; excluded: number[] } }
+  | { cmd: "start-investigation"; payload: { invId: string; outbreakId: string; t: number } }
+  | { cmd: "record-swab"; payload: { invId: string; personId: number; t: number; status: string } }
+  | { cmd: "record-quarantine"; payload: { invId: string; personId: number; t: number } }
+  | { cmd: "record-trace"; payload: { invId: string; rows: { personId: number; hop: number; kind: string; t: number; dur: number }[] } }
+  | { cmd: "register-custom-outbreak"; payload: { outbreak: Outbreak; edges: InfectedEdge[] } }
+  | { cmd: "policy-shootout"; payload?: undefined }
+  | { cmd: "run-raw-cypher"; payload: { query: string; params?: Record<string, unknown> } }
   | { cmd: "contagious-at"; payload: { outbreakId: string; t: number } }
   | { cmd: "could-spread";  payload: { outbreakId: string; windowStart: number; windowEnd: number } }
   | { cmd: "ask-graph";     payload: { frontier: { id: number; t: number }[]; windowEnd: number } }
@@ -209,8 +247,9 @@ export interface WorkerError {
 
 /** Shape of public/ward.json */
 export interface WardJson {
-  people:    { id: number; role: string }[];
-  contacts:  { a: number; b: number; start: number; end: number; duration_s: number; day: number }[];
-  outbreaks: { id: string; origin: number; t0: number; infected_count: number; beta: number; seed: number }[];
-  infected:  { outbreak: string; from: number; to: number; t: number; via_start: number; via_end: number }[];
+  people:     { id: number; role: string }[];
+  contacts:   { a: number; b: number; start: number; end: number; duration_s: number; day: number }[];
+  outbreaks:  { id: string; origin: number; t0: number; infected_count: number; beta: number; seed: number }[];
+  infected:   { outbreak: string; from: number; to: number; t: number; via_start: number; via_end: number }[];
+  policyRuns?: PolicyRun[];
 }

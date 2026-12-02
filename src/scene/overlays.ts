@@ -61,6 +61,18 @@ export class OverlayLayer {
     this.group.add(this.contactGroup, this.traceGroup, this.avertedGroup);
   }
 
+  /** Clear all dynamic 3D overlays (used when returning to Mission Select or Sandbox). */
+  clear(): void {
+    disposeGroup(this.contactGroup);
+    disposeGroup(this.traceGroup);
+    disposeGroup(this.avertedGroup);
+    this.beads = [];
+    this.ribbonLabels = [];
+    this.avertedLabels = [];
+    this.lastSignature = "";
+    this.lastPinsHtml = "";
+  }
+
   /**
    * Rebuild dynamic 3D ribbons/arcs whenever relevant state or character positions change.
    */
@@ -147,59 +159,82 @@ export class OverlayLayer {
   }
 
   private _addTraceRibbon(r: TraceRibbon, characters: CharacterLayer): void {
-    const pFrom = characters.getWorldPos(r.fromId, 1.25);
-    const pTo   = characters.getWorldPos(r.toId, 1.25);
+    const pFrom = characters.getWorldPos(r.fromId, 1.3);
+    const pTo   = characters.getWorldPos(r.toId, 1.3);
     if (!pFrom || !pTo) return;
 
     const dist = pFrom.distanceTo(pTo);
-    const lift = Math.max(2.4, Math.min(5.2, dist * 0.34));
+    const isHop2 = r.hop >= 2;
+    const lift = Math.max(isHop2 ? 3.2 : 2.3, Math.min(5.8, dist * (isHop2 ? 0.42 : 0.32)));
     const curve = makeArc(pFrom, pTo, lift);
 
     const isBack = r.kind === "backward";
-    const color = isBack ? (r.isTopSource ? 0xffd15c : 0xf4b942) : 0xff7c5c;
-    const radius = r.isTopSource ? 0.13 : 0.085;
+    const color = isHop2
+      ? (isBack ? 0xffe08a : 0xffa987)
+      : (isBack ? (r.isTopSource ? 0xffd15c : 0xf4b942) : 0xff7c5c);
 
-    // Outer glow tube + bright core tube
-    const tube = new THREE.Mesh(
-      new THREE.TubeGeometry(curve, 28, radius, 8, false),
-      new THREE.MeshBasicMaterial({
-        color,
-        transparent: true,
-        opacity: r.isTopSource ? 0.92 : 0.72,
-      }),
-    );
-    this.traceGroup.add(tube);
+    if (isHop2) {
+      // Hop 2+ indirect time-respecting chain: crisp elevated dashed arc + subtle bead
+      const pts = curve.getPoints(32);
+      const geo = new THREE.BufferGeometry().setFromPoints(pts);
+      const line = new THREE.Line(
+        geo,
+        new THREE.LineDashedMaterial({
+          color,
+          dashSize: 0.42,
+          gapSize: 0.25,
+          transparent: true,
+          opacity: 0.82,
+        }),
+      );
+      line.computeLineDistances();
+      this.traceGroup.add(line);
 
-    const glow = new THREE.Mesh(
-      new THREE.TubeGeometry(curve, 28, radius * 2.1, 8, false),
-      new THREE.MeshBasicMaterial({
-        color,
-        transparent: true,
-        opacity: r.isTopSource ? 0.24 : 0.14,
-        depthWrite: false,
-      }),
-    );
-    this.traceGroup.add(glow);
+      const bead = new THREE.Mesh(
+        new THREE.SphereGeometry(0.14, 8, 8),
+        new THREE.MeshBasicMaterial({ color: 0xfff8dc }),
+      );
+      this.traceGroup.add(bead);
+      this.beads.push({ mesh: bead, curve, phase: (r.fromId % 5) * 0.2, speed: 0.35 });
+    } else {
+      // Hop 1 direct link: solid glowing tube + outer halo + bead
+      const radius = r.isTopSource ? 0.13 : 0.085;
+      const tube = new THREE.Mesh(
+        new THREE.TubeGeometry(curve, 28, radius, 8, false),
+        new THREE.MeshBasicMaterial({
+          color,
+          transparent: true,
+          opacity: r.isTopSource ? 0.92 : 0.76,
+        }),
+      );
+      this.traceGroup.add(tube);
 
-    // Animated directional light bead travelling along curve
-    const bead = new THREE.Mesh(
-      new THREE.SphereGeometry(r.isTopSource ? 0.22 : 0.16, 10, 10),
-      new THREE.MeshBasicMaterial({ color: 0xfff8dc }),
-    );
-    this.traceGroup.add(bead);
-    this.beads.push({
-      mesh: bead,
-      curve,
-      phase: (r.fromId % 7) * 0.14,
-      speed: 0.42,
-    });
+      const glow = new THREE.Mesh(
+        new THREE.TubeGeometry(curve, 28, radius * 2.1, 8, false),
+        new THREE.MeshBasicMaterial({
+          color,
+          transparent: true,
+          opacity: r.isTopSource ? 0.24 : 0.14,
+          depthWrite: false,
+        }),
+      );
+      this.traceGroup.add(glow);
 
-    // Midpoint timestamp + duration pill
+      const bead = new THREE.Mesh(
+        new THREE.SphereGeometry(r.isTopSource ? 0.22 : 0.16, 10, 10),
+        new THREE.MeshBasicMaterial({ color: 0xfff8dc }),
+      );
+      this.traceGroup.add(bead);
+      this.beads.push({ mesh: bead, curve, phase: (r.fromId % 7) * 0.14, speed: 0.42 });
+    }
+
+    // Midpoint timestamp + duration + hop pill
     const mid = curve.getPoint(0.5);
-    mid.y += 0.45;
+    mid.y += 0.42;
+    const hopTag = isHop2 ? `<span class="hop-tag">HOP ${r.hop}</span> ` : "";
     this.ribbonLabels.push({
       pos: mid,
-      html: `<div class="pin pin-time ${isBack ? "pin-gold" : "pin-coral"}">${fmtShort(r.contactT)} · ${fmtDuration(r.durationS)}</div>`,
+      html: `<div class="pin pin-time ${isBack ? "pin-gold" : "pin-coral"}">${hopTag}${fmtShort(r.contactT)} · ${fmtDuration(r.durationS)}</div>`,
     });
   }
 
@@ -363,6 +398,25 @@ export class OverlayLayer {
           `</div>`,
         );
         labeledIds.add(id);
+      }
+    }
+
+    // 4b. Cypher Explorer query-hit badges (capped to top 8 for cleanliness)
+    let qShown = 0;
+    for (const id of state.queryHighlights) {
+      if (labeledIds.has(id) || qShown >= 8) continue;
+      const wp = characters.getWorldPos(id, 1.95);
+      if (!wp) continue;
+      const p = project(wp);
+      if (!p.behind) {
+        const person = ward.byId.get(id)!;
+        htmls.push(
+          `<div class="scene-pin scene-pin-clickable" data-person-id="${id}" style="left:${p.x}px;top:${p.y}px">` +
+          `<div class="pin pin-query">⚡ ${ROLE_LABEL[person.role]} #${id}</div>` +
+          `</div>`,
+        );
+        labeledIds.add(id);
+        qShown++;
       }
     }
 

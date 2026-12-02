@@ -1,22 +1,14 @@
 #!/usr/bin/env python3
 """
-python/export_json.py  —  export ward.rl to ward.json for the browser
+python/export_json.py — export data/ward.rl to public/ward.json for the browser.
 
-The browser loads ward.json via fetch() and builds an in-memory Relate DB
-(Route 2 from Spike 1).  This export includes contacts, outbreaks and the
-hidden INFECTED truth so the browser can run the full game.
+Exports contacts, outbreaks, hidden INFECTED truth, and the 50-outbreak PolicyRun
+benchmark so @relate/relate-wasm loads the complete ward graph in-browser.
 
-Format:
-  {
-    people:   [{id, role}],
-    contacts: [{a, b, start, end, duration_s, day}],
-    outbreaks:[{id, origin, t0, infected_count, beta, seed}],
-    infected: [{outbreak, from, to, t, via_start, via_end}]
-  }
-
-Usage: python python/export_json.py
+Usage: python3 python/export_json.py
 """
-import json, pathlib
+import json
+import pathlib
 import relate
 
 DB  = pathlib.Path(__file__).parent.parent / "data" / "ward.rl"
@@ -64,14 +56,30 @@ infected = [
     )
 ]
 
+policy_runs = [
+    {"seed": r["seed"], "origin": r["origin"], "t0": r["t0"], "policy": r["policy"],
+     "infected": r["infected"], "quarantined": r["quarantined"], "averted": r["averted"]}
+    for r in db.execute(
+        "MATCH (r:PolicyRun) "
+        "RETURN r.seed AS seed, r.origin AS origin, r.t0 AS t0, r.policy AS policy, "
+        "r.infected AS infected, r.quarantined AS quarantined, r.averted AS averted "
+        "ORDER BY r.seed, r.policy"
+    )
+]
+
 db.close()
 
-payload = {"people": people, "contacts": contacts,
-           "outbreaks": outbreaks, "infected": infected}
+payload = {
+    "people": people,
+    "contacts": contacts,
+    "outbreaks": outbreaks,
+    "infected": infected,
+    "policyRuns": policy_runs,
+}
 OUT.write_text(json.dumps(payload))
 size_kb = OUT.stat().st_size / 1024
 
 print(f"Wrote {OUT}")
 print(f"  {size_kb:.0f} KB")
 print(f"  {len(people)} people, {len(contacts)} contacts")
-print(f"  {len(outbreaks)} outbreaks, {len(infected)} INFECTED edges")
+print(f"  {len(outbreaks)} outbreaks, {len(infected)} INFECTED edges, {len(policy_runs)} PolicyRuns")

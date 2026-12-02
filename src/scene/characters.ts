@@ -24,7 +24,8 @@ export type HighlightKind =
   | "clean"
   | "likely-source"
   | "exposed"
-  | "quarantined";
+  | "quarantined"
+  | "query-hit";
 
 const SKIN_TONES = [0xf7cfa8, 0xe8b48c, 0xcf8e64, 0x996141, 0xf2c29b, 0xdba077];
 const HAIR_TONES = [0x47332a, 0x73492c, 0xb57a42, 0x564b52, 0xd17e47, 0xc2c8d4];
@@ -40,6 +41,7 @@ const HALO_COLORS: Record<HighlightKind, number> = {
   "likely-source": 0xffcf5c,
   exposed:         0xff8a5b,
   quarantined:     0x5bd4e6,
+  "query-hit":     0x38e8ff,
 };
 
 export interface CharacterActor {
@@ -116,7 +118,6 @@ function addHairStyle(
     );
     cap.position.y = 0.025;
     cap.rotation.x = -0.22;
-    cap.castShadow = true;
     headGroup.add(cap);
   }
 
@@ -124,14 +125,12 @@ function addHairStyle(
     // Cute top bun
     const bun = new THREE.Mesh(new THREE.IcosahedronGeometry(0.115, 1), hairMat);
     bun.position.set(0, 0.29, -0.05);
-    bun.castShadow = true;
     headGroup.add(bun);
   } else if (style === 1) {
     // Bouncy ponytail at back
     const tail = new THREE.Mesh(new THREE.ConeGeometry(0.095, 0.26, 6), hairMat);
     tail.position.set(0, 0.04, -0.29);
     tail.rotation.x = -Math.PI * 0.68;
-    tail.castShadow = true;
     headGroup.add(tail);
   } else if (style === 2) {
     // Fun spiky tufts
@@ -143,7 +142,6 @@ function addHairStyle(
       const tuft = new THREE.Mesh(new THREE.ConeGeometry(0.075, 0.18, 5), hairMat);
       tuft.position.set(tx, ty, tz);
       tuft.rotation.set(rx, 0, rz);
-      tuft.castShadow = true;
       headGroup.add(tuft);
     }
   } else if (style === 3) {
@@ -158,7 +156,6 @@ function addHairStyle(
     ] as [number, number, number, number][]) {
       const puff = new THREE.Mesh(new THREE.IcosahedronGeometry(r, 0), hairMat);
       puff.position.set(px, py, pz);
-      puff.castShadow = true;
       headGroup.add(puff);
     }
   } else if (style === 4) {

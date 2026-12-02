@@ -1,13 +1,15 @@
 /**
  * Typed async wrapper over the Relate WASM worker.
  *
- * Every method returns a QueryResult<T> that includes both the data rows
- * AND the Cypher string + params — so the UI can display and copy the exact
- * Relate query for every game action.
+ * Supports multi-hop time-respecting queries, live Investigation write-backs,
+ * PolicyRun shootout aggregates, custom outbreaks, and interactive Cypher execution.
  */
 import type {
   BackwardTraceRow,
   ForwardExposureRow,
+  InfectedEdge,
+  Outbreak,
+  PolicyShootoutRow,
   WardJson,
   WorkerError,
   WorkerResponse,
@@ -66,12 +68,10 @@ export class DB {
     });
   }
 
-  // ─── Commands ───────────────────────────────────────────────────────────────
+  // ─── Read queries ───────────────────────────────────────────────────────────
 
   loadWard(json: WardJson) {
-    return this.call<{ people: number; contacts: number; infected: number }>(
-      "load-ward", json
-    );
+    return this.call<{ people: number; contacts: number; infected: number }>("load-ward", json);
   }
 
   observe(personId: number) {
@@ -92,33 +92,50 @@ export class DB {
     return this.call<BackwardTraceRow>("backward-trace", { cases, windowStart, excluded });
   }
 
+  backwardTraceStep(
+    frontier: { id: number; t: number; case_id: number }[],
+    windowStart: number,
+    excluded: number[],
+  ) {
+    return this.call<BackwardTraceRow>("backward-trace-step", { frontier, windowStart, excluded });
+  }
+
   forwardExposure(personId: number, since: number, until: number, excluded: number[]) {
     return this.call<ForwardExposureRow>("forward-exposure", { personId, since, until, excluded });
   }
 
-  contagiousAt(outbreakId: string, t: number) {
-    return this.call<{ person_id: number; role: string; infected_at: number }>(
-      "contagious-at", { outbreakId, t }
-    );
+  forwardExposureStep(frontier: { id: number; t: number }[], until: number, excluded: number[]) {
+    return this.call<ForwardExposureRow>("forward-exposure-step", { frontier, until, excluded });
   }
 
-  couldSpread(outbreakId: string, windowStart: number, windowEnd: number) {
-    return this.call<{
-      from_id: number; to_id: number;
-      start: number; end: number; duration_s: number;
-    }>("could-spread", { outbreakId, windowStart, windowEnd });
+  policyShootout() {
+    return this.call<PolicyShootoutRow>("policy-shootout");
   }
 
-  askGraph(frontier: { id: number; t: number }[], windowEnd: number) {
-    return this.call<{ person_id: number; role: string; total_contact_s: number }>(
-      "ask-graph", { frontier, windowEnd }
-    );
+  runRawCypher(query: string, params?: Record<string, unknown>) {
+    return this.call<Record<string, unknown>>("run-raw-cypher", { query, params });
   }
 
-  graphReconstruct(frontier: { id: number; t: number }[], infected: number[]) {
-    return this.call<{ id: number; from_id: number; arrival: number; via_start: number }>(
-      "graph-reconstruct", { frontier, infected }
-    );
+  // ─── Live Write-Back commands ───────────────────────────────────────────────
+
+  startInvestigation(invId: string, outbreakId: string, t: number) {
+    return this.call<{ id: string }>("start-investigation", { invId, outbreakId, t });
+  }
+
+  recordSwab(invId: string, personId: number, t: number, status: string) {
+    return this.call<{ person_id: number; status: string }>("record-swab", { invId, personId, t, status });
+  }
+
+  recordQuarantine(invId: string, personId: number, t: number) {
+    return this.call<{ person_id: number; at: number }>("record-quarantine", { invId, personId, t });
+  }
+
+  recordTrace(invId: string, rows: { personId: number; hop: number; kind: string; t: number; dur: number }[]) {
+    return this.call<{ recorded: number }>("record-trace", { invId, rows });
+  }
+
+  registerCustomOutbreak(outbreak: Outbreak, edges: InfectedEdge[]) {
+    return this.call<{ id: string; infected: number }>("register-custom-outbreak", { outbreak, edges });
   }
 
   trueChain(outbreakId: string) {
