@@ -1,357 +1,368 @@
 /**
- * Entry point — orchestrates the full pipeline and game loop.
+ * main.ts — Entry point & real-time loop for Outbreak Replay (Live Shift Commander).
  *
- * Data flow on boot:
- *   fetch ward.json → buildWard → DB.loadWard → showMissionSelect
+ * Boot flow:
+ *   init Relate WASM worker → fetch /ward.json → buildWard → DB.loadWard
+ *   → mount live 3D WardScene → float Mission Select over idling hospital
  *
- * Data flow on every game action:
- *   user event → db.ts (Cypher query) → game.ts (pure state transition)
- *                → scene.ts (3D redraw) + ui.ts (sidebar redraw)
- *
- * This file is the only place that holds mutable references; game.ts,
- * scene.ts, and ui.ts are all stateless or encapsulated.
+ * Game loop:
+ *   requestAnimationFrame ticks liveT via advanceClock() when unpaused,
+ *   auto-pauses on new positive alerts, and routes Swab / Relate Trace / Quarantine
+ *   through live @relate/relate-wasm Cypher queries.
  */
-
-import { DB }                      from "./db.js";
-import { buildWard }               from "./ward.js";
-import { Scene as SceneRenderer }  from "./scene.js";
-import { UI }                      from "./ui.js";
+import { DB } from "./db.js";
+import { buildWard } from "./ward.js";
+import { WardScene } from "./scene/index.js";
+import { GameHUD, renderMissionSelect } from "./ui.js";
 import {
-  initialState, applyObserve, applyScan, applyPin,
-  applyUnpin, applyHint, applyLocks, finish, infAt, revealed,
+  advanceClock,
+  applyQuarantine,
+  applySwab,
+  applyTrace,
+  buildMissionCatalogue,
+  initialState,
+  knownPositives,
+  LATENT_S,
+  nextEventTime,
+  setActiveTool,
+  setViewTime,
+  SPEEDS,
 } from "./game.js";
-import type { GameState, Outbreak, StringPin, Ward, WardJson } from "./types.js";
+import type { CypherLogEntry, GameState, MissionMeta, ToolId, Ward, WardJson } from "./types.js";
 
-// ─── Boot ─────────────────────────────────────────────────────────────────────
+// ─── Boot helpers ─────────────────────────────────────────────────────────────
 
 const statusEl = document.getElementById("status")!;
 const logEl    = document.getElementById("boot-log")!;
 
-function status(msg: string)  { statusEl.textContent = msg; }
+function setStatus(msg: string) { statusEl.textContent = msg; }
 function logLine(msg: string) {
   const li = document.createElement("li");
   li.textContent = msg;
   logEl.appendChild(li);
 }
-function showApp() {
-  document.getElementById("boot")!.style.display = "none";
-  document.getElementById("app")!.style.display  = "flex";
+
+// ─── App controller ───────────────────────────────────────────────────────────
+
+interface AppCtx {
+  ward: Ward;
+  db: DB;
+  scene: WardScene;
+  hud: GameHUD;
+  catalogue: MissionMeta[];
+  state: GameState | null;
+  lastTickMs: number;
+  busy: boolean;
 }
+
+let app: AppCtx | null = null;
 
 async function boot() {
-  status("Initialising WASM worker…");
+  setStatus("Initialising Relate WASM worker…");
   const db = new DB();
   await db.ready();
-  logLine("✓ WASM worker ready");
+  logLine("✓ Relate WASM engine ready");
 
-  status("Fetching ward data…");
+  setStatus("Fetching Lyon hospital ward dataset…");
   const json: WardJson = await fetch("/ward.json").then(r => {
-    if (!r.ok) throw new Error(`fetch ward.json: ${r.status}`);
+    if (!r.ok) throw new Error(`fetch /ward.json failed: ${r.status}`);
     return r.json();
   });
-  logLine(`✓ ward.json — ${json.people.length} people, ${json.contacts.length} contacts`);
+  logLine(`✓ Loaded ${json.people.length} staff & patients, ${json.contacts.length} contact episodes`);
 
-  status("Building in-memory index…");
-  const ward: Ward = buildWard(json);
-  logLine(`✓ Ward index — ${ward.outbreaks.length} outbreaks`);
+  const ward = buildWard(json);
+  const catalogue = buildMissionCatalogue(ward);
 
-  status("Loading Relate WASM database…");
-  const load = await db.loadWard(json);
-  logLine(`✓ WASM DB loaded (${load.elapsed_ms.toFixed(0)} ms) — ${JSON.stringify(load.rows[0])}`);
+  setStatus("Populating local Relate graph…");
+  const loaded = await db.loadWard(json);
+  logLine(`✓ Relate graph ready (${loaded.elapsed_ms.toFixed(0)} ms)`);
 
-  status("Ready.");
-  showApp();
-  showMissionSelect(ward, db);
-}
-
-// ─── Mission selector ─────────────────────────────────────────────────────────
-
-function showMissionSelect(ward: Ward, db: DB) {
-  teardownGame();
-
-  const msel = document.getElementById("mission-select")!;
-  msel.style.display = "flex";
-  document.getElementById("sidebar")!.style.display     = "none";
-  document.getElementById("scene-mount")!.style.display = "none";
-
-  msel.innerHTML = "";
-  const h2 = document.createElement("h2");
-  h2.textContent = "Select a mission";
-  msel.appendChild(h2);
-
-  for (const ob of ward.outbreaks) {
-    const origin = ward.byId.get(ob.origin)!;
-    const btn = document.createElement("button");
-    btn.className = "mission-btn";
-    btn.innerHTML =
-      `<span class="mission-id">${ob.id.toUpperCase()}</span>` +
-      `<span class="mission-role role-${origin.role}">${origin.role} ${ob.origin}</span>` +
-      `<span class="mission-meta">${ob.infected_count} exposed · t₀ Day ${Math.floor(ob.t0 / 86_400) + 1}</span>`;
-    btn.onclick = () => startMission(ward, db, ob.id);
-    msel.appendChild(btn);
-  }
-}
-
-// ─── Active game state ────────────────────────────────────────────────────────
-
-interface ActiveGame {
-  state:    GameState;
-  ward:     Ward;
-  db:       DB;
-  scene:    SceneRenderer;
-  ui:       UI;
-}
-
-let g: ActiveGame | null = null;
-
-function teardownGame() {
-  if (!g) return;
-  g.scene.dispose();
-  g = null;
-}
-
-// ─── Mission start ────────────────────────────────────────────────────────────
-
-function startMission(ward: Ward, db: DB, outbreakId: string) {
-  const ob = ward.outbreaks.find(o => o.id === outbreakId)!;
-
-  document.getElementById("mission-select")!.style.display = "none";
-  document.getElementById("sidebar")!.style.display        = "flex";
-  document.getElementById("scene-mount")!.style.display    = "block";
+  document.getElementById("boot")!.style.display = "none";
+  document.getElementById("app")!.style.display  = "block";
 
   const sceneMount = document.getElementById("scene-mount")!;
-  const sidebarEl  = document.getElementById("sidebar")!;
+  const hudEl      = document.getElementById("hud")!;
+  const debriefEl  = document.getElementById("debrief-modal")!;
 
-  const scene = new SceneRenderer(sceneMount);
-  const ui    = new UI(sidebarEl);
-  let   state = initialState(ob);
+  const scene = new WardScene(sceneMount, ward);
+  const hud   = new GameHUD(hudEl, debriefEl);
 
-  g = { state, ward, db, scene, ui };
-
-  // ── Wire scene callbacks ──────────────────────────────────────────────────
-  scene.onPersonClick = (id: number) => {
-    scene.setSelection(id, null);
-    ui.selectPerson(id);
+  app = {
+    ward,
+    db,
+    scene,
+    hud,
+    catalogue,
+    state: null,
+    lastTickMs: performance.now(),
+    busy: false,
   };
-  scene.onBarClick = (contact) => {
-    scene.setSelection(null, contact);
-    ui.selectContact(contact);
-  };
 
-  // ── Wire UI callbacks ─────────────────────────────────────────────────────
-  ui.onCursorChange = (cursor: number) => {
-    if (!g) return;
-    g.state = { ...g.state, cursor };
-    g.scene.draw(g.state, g.ward);
-    g.ui.draw(g.state, g.ward);
-  };
-  ui.onObserve = handleObserve;
-  ui.onScan    = handleScan;
-  ui.onPin     = handlePin;
-  ui.onUnpin   = handleUnpin;
-  ui.onHint    = handleHint;
-  ui.onFinish  = handleFinish;
-  // ui.onBack set below (after keyboard handler is wired)
+  wireEvents(app);
+  openMissionSelect();
+  requestAnimationFrame(gameLoop);
+}
 
-  // ── Keyboard shortcuts ────────────────────────────────────────────────────
-  const keyHandler = (e: KeyboardEvent) => {
-    if (!g || g.state.over) return;
-    // Don't fire when typing in an input
-    if ((e.target as HTMLElement).tagName === "INPUT") return;
-    if (e.key === "o" || e.key === "O") {
-      const id = g.ui.getSelectedPerson();
-      if (id !== null) handleObserve(id);
-    } else if (e.key === "s" || e.key === "S") {
-      const id = g.ui.getSelectedPerson();
-      if (id !== null) handleScan(id);
-    } else if (e.key === "h" || e.key === "H") {
-      handleHint();
-    } else if (e.key === "1") g.ui.onCursorChange?.(43_200);
-    else if (e.key === "2")   g.ui.onCursorChange?.(129_600);
-    else if (e.key === "3")   g.ui.onCursorChange?.(216_000);
-    else if (e.key === "4")   g.ui.onCursorChange?.(302_400);
-    else if (e.key === "Escape") {
-      g.scene.setSelection(null, null);
-      g.ui.selectPerson(null);
+function openMissionSelect() {
+  if (!app) return;
+  app.state = null;
+  app.hud.setVisible(false);
+  app.scene.sync(null);
+  const msEl = document.getElementById("mission-select")!;
+  renderMissionSelect(msEl, app.catalogue, app.ward, id => startMission(id));
+}
+
+function startMission(outbreakId: string) {
+  if (!app) return;
+  const ob = app.ward.outbreaks.find(o => o.id === outbreakId)!;
+  app.state = initialState(ob, app.ward);
+  app.hud.resetDebriefFlag();
+  app.hud.setVisible(true);
+  app.hud.setSelectedPerson(null, app.state, app.ward);
+  app.scene.sync(app.state, true);
+  app.hud.render(app.state, app.ward);
+  app.lastTickMs = performance.now();
+}
+
+function commitState(next: GameState, snapScene = false) {
+  if (!app) return;
+  app.state = next;
+  app.scene.sync(next, snapScene);
+  app.hud.render(next, app.ward);
+}
+
+// ─── Real-time simulation tick ────────────────────────────────────────────────
+
+function gameLoop(now: number) {
+  requestAnimationFrame(gameLoop);
+  if (!app || !app.state) return;
+
+  const dtSec = Math.min(0.1, (now - app.lastTickMs) / 1000);
+  app.lastTickMs = now;
+
+  const s = app.state;
+  if (s.paused) return;
+
+  if (s.replayMode) {
+    const nextView = s.viewT + dtSec * s.speed;
+    if (nextView >= s.mission.endT) {
+      commitState({ ...s, viewT: s.mission.endT, paused: true });
+    } else {
+      commitState({ ...s, viewT: nextView });
     }
-  };
-  document.addEventListener("keydown", keyHandler);
-
-  // ── Sidebar collapse toggle ───────────────────────────────────────────────
-  const toggleBtn = document.createElement("button");
-  toggleBtn.id        = "sidebar-toggle";
-  toggleBtn.title     = "Toggle sidebar  [Tab]";
-  toggleBtn.innerHTML = "◀";
-  sidebarEl.insertBefore(toggleBtn, sidebarEl.firstChild);
-
-  const toggleSidebar = () => {
-    const collapsed = sidebarEl.classList.toggle("collapsed");
-    toggleBtn.innerHTML = collapsed ? "▶" : "◀";
-    toggleBtn.title     = collapsed ? "Expand sidebar  [Tab]" : "Collapse sidebar  [Tab]";
-    // ResizeObserver on scene canvas fires automatically as flex reflows
-  };
-  toggleBtn.addEventListener("click", toggleSidebar);
-
-  // Also wire Tab key
-  const tabHandler = (e: KeyboardEvent) => {
-    if (e.key === "Tab" && !(e.target instanceof HTMLInputElement)) {
-      e.preventDefault();
-      toggleSidebar();
-    }
-  };
-  document.addEventListener("keydown", tabHandler);
-
-  // Clean up both handlers on back
-  const origBack = () => {
-    document.removeEventListener("keydown", keyHandler);
-    document.removeEventListener("keydown", tabHandler);
-    sidebarEl.classList.remove("collapsed");
-    showMissionSelect(ward, db);
-  };
-  ui.onBack = origBack;
-
-  // ── Initial draw ──────────────────────────────────────────────────────────
-  scene.draw(state, ward);
-  ui.draw(state, ward);
-  ui.selectPerson(null);
-}
-
-// ─── Game action handlers ─────────────────────────────────────────────────────
-
-async function handleObserve(personId: number) {
-  if (!g || g.state.over) return;
-  if (g.state.observed.has(personId) || g.state.budget.obs <= 0) return;
-
-  const res = await g.db.observe(personId);
-  g.ui.showCypher(res.cypher, res.params, res.elapsed_ms);
-
-  // Collect new contacts and newly revealed people for the grow animation.
-  const prevVis   = revealed(g.state, g.ward);
-  const contacts  = g.ward.adj.get(personId) ?? [];
-  const newPeople = [...new Set(
-    contacts.flatMap(c => [c.a, c.b]).filter(id => id !== personId && !prevVis.has(id))
-  )];
-
-  g.state = applyObserve(g.state, personId, g.ward);
-  g.state = applyLocks(g.state, g.ward);
-
-  g.scene.startGrow(personId, contacts, newPeople);
-  g.scene.draw(g.state, g.ward);
-  g.ui.draw(g.state, g.ward);
-}
-
-async function handleScan(personId: number) {
-  if (!g || g.state.over) return;
-  if (g.state.scanned.has(personId) || g.state.budget.scans <= 0) return;
-
-  const res = await g.db.scan(personId, g.state.outbreak.id);
-  g.ui.showCypher(res.cypher, res.params, res.elapsed_ms);
-
-  const isInfected = res.rows.length > 0;
-  g.state = applyScan(g.state, personId, isInfected);
-  g.state = applyLocks(g.state, g.ward);
-
-  g.scene.draw(g.state, g.ward);
-  g.ui.draw(g.state, g.ward);
-  // Re-select so the action panel shows the scan result.
-  g.ui.selectPerson(personId);
-}
-
-function handlePin(pin: Omit<StringPin, "locked" | "correct">) {
-  if (!g || g.state.over) return;
-  g.state = applyPin(g.state, pin);
-  g.state = applyLocks(g.state, g.ward);
-  g.scene.draw(g.state, g.ward);
-  g.ui.draw(g.state, g.ward);
-}
-
-function handleUnpin(to: number) {
-  if (!g || g.state.over) return;
-  g.state = applyUnpin(g.state, to);
-  g.scene.draw(g.state, g.ward);
-  g.ui.draw(g.state, g.ward);
-}
-
-async function handleHint() {
-  if (!g || g.state.over || g.state.budget.hints <= 0) return;
-  const game = g;
-
-  // Build frontier: all confirmed-infected people + their known infection time.
-  const frontier = [...game.state.scanned.entries()]
-    .filter(([_, inf]) => inf)
-    .map(([id]) => ({ id, t: infAt(game.state, id) ?? game.state.outbreak.t0 }));
-
-  const res = await game.db.askGraph(frontier, game.state.cursor);
-  game.ui.showCypher(res.cypher, res.params, res.elapsed_ms);
-
-  const suggestions = res.rows.map(r => r.person_id);
-  game.state = applyHint(game.state, suggestions);
-  game.state = applyLocks(game.state, game.ward);
-
-  game.scene.draw(game.state, game.ward);
-  game.ui.draw(game.state, game.ward);
-}
-
-async function handleFinish() {
-  if (!g || g.state.over) return;
-
-  // Iterative BFS graph reconstruction via Relate.
-  const graphResult = await runGraphReconstruct(g.ward, g.db, g.state.outbreak);
-
-  // Pull the true chain Cypher for the Cypher panel.
-  const chainRes = await g.db.trueChain(g.state.outbreak.id);
-  g.ui.showCypher(chainRes.cypher, chainRes.params, chainRes.elapsed_ms);
-
-  const result = finish(g.state, g.ward, graphResult);
-  g.state = result.state;
-
-  g.scene.draw(g.state, g.ward);   // state.over=true → shows true chain in scene
-  g.ui.drawFinish(result);
-}
-
-// ─── Graph reconstruction (iterative BFS via Relate) ─────────────────────────
-
-async function runGraphReconstruct(
-  ward: Ward,
-  db:   DB,
-  ob:   Outbreak,
-): Promise<Map<number, number>> {
-  const obTruth    = ward.truth.get(ob.id)!;
-  const infectedIds = [...obTruth.keys()];
-  const result     = new Map<number, number>();  // infecteeId → infectorId
-
-  let   frontier   = [{ id: ob.origin, t: ob.t0 }];
-  const visited    = new Set<number>([ob.origin]);
-
-  for (let round = 0; round < 12 && frontier.length > 0; round++) {
-    const remaining = infectedIds.filter(id => !visited.has(id));
-    if (remaining.length === 0) break;
-
-    const res = await db.graphReconstruct(frontier, remaining);
-    if (res.rows.length === 0) break;
-
-    // Sort by earliest arrival; first discovery of each node wins.
-    const sorted = [...res.rows].sort((a, b) => a.arrival - b.arrival);
-    const nextFrontier: { id: number; t: number }[] = [];
-    const seenThisRound = new Set<number>();
-
-    for (const row of sorted) {
-      if (!visited.has(row.id) && !seenThisRound.has(row.id)) {
-        seenThisRound.add(row.id);
-        visited.add(row.id);
-        result.set(row.id, row.from_id);
-        nextFrontier.push({ id: row.id, t: row.arrival });
-      }
-    }
-    frontier = nextFrontier;
+    return;
   }
 
-  return result;
+  if (s.over) return;
+
+  const next = advanceClock(s, app.ward, dtSec * s.speed);
+  if (next !== s) {
+    commitState(next);
+  }
 }
 
-// ─── Run ─────────────────────────────────────────────────────────────────────
+// ─── Action Handlers (live Relate WASM Cypher!) ───────────────────────────────
+
+async function executeTool(personId: number, tool: Exclude<ToolId, null>) {
+  if (!app || !app.state || app.busy || app.state.over) return;
+
+  if (tool === "quarantine") {
+    commitState(applyQuarantine(app.state, app.ward, personId));
+    return;
+  }
+
+  app.busy = true;
+  try {
+    const s = app.state;
+    if (tool === "swab") {
+      if (s.budget.swabs <= 0) return;
+      const res = await app.db.scan(personId, s.outbreak.id);
+      const infectedAt = res.rows.length > 0 ? res.rows[0].infected_at : null;
+      const entry: CypherLogEntry = {
+        label: "RAPID SWAB (scan.cypher)",
+        cypher: res.cypher,
+        params: res.params,
+        elapsedMs: res.elapsed_ms,
+        cliCommand: `relate query --database data/ward.rl -f queries/scan.cypher`,
+      };
+      commitState(applySwab(app.state, app.ward, personId, infectedAt, entry));
+    } else if (tool === "trace") {
+      if (s.budget.traces <= 0) return;
+      // Include clicked person + any other known positive cases for multi-case intersection!
+      const posMap = knownPositives(s);
+      const cases = [...posMap.entries()].map(([id, t]) => ({ id, t }));
+      if (!posMap.has(personId)) {
+        cases.push({ id: personId, t: s.liveT });
+      }
+      const cleanIds = [...s.swabbed.values()].filter(r => r.status === "clean").map(r => r.personId);
+      const excludedBack = [...new Set([...cases.map(c => c.id), ...cleanIds])];
+
+      // Run BOTH Relate time-respecting queries in WASM!
+      const windowStart = Math.max(0, s.liveT - 43_200);
+      const backRes = await app.db.backwardTrace(cases, windowStart, excludedBack);
+
+      const sinceFwd = Math.max(0, s.liveT - LATENT_S);
+      const excludedFwd = [...new Set([personId, ...s.quarantined.keys()])];
+      const fwdRes = await app.db.forwardExposure(personId, sinceFwd, s.liveT, excludedFwd);
+
+      const useFwdLabel = backRes.rows.length === 0 || s.mission.id === "ob-3";
+      const shown = useFwdLabel ? fwdRes : backRes;
+      const entry: CypherLogEntry = {
+        label: useFwdLabel ? "RELATE FORWARD EXPOSURE" : "RELATE BACKWARD TRACE",
+        cypher: shown.cypher,
+        params: shown.params,
+        elapsedMs: backRes.elapsed_ms + fwdRes.elapsed_ms,
+        cliCommand: useFwdLabel
+          ? `relate query --database data/ward.rl -f queries/forward_exposure.cypher`
+          : `relate query --database data/ward.rl -f queries/backward_trace.cypher`,
+      };
+
+      // For ob-3 forward showcase, prioritize forward ribbons cleanly when anchor is Patient Zero
+      const backRows = s.mission.id === "ob-3" && personId === s.outbreak.origin ? [] : backRes.rows;
+      commitState(applyTrace(app.state, app.ward, personId, backRows, fwdRes.rows, entry), true);
+    }
+  } finally {
+    if (app) app.busy = false;
+  }
+}
+
+// ─── Event Wiring & Hotkeys ───────────────────────────────────────────────────
+
+function wireEvents(ctx: AppCtx) {
+  const { scene, hud } = ctx;
+
+  scene.onPersonClick = (id: number) => {
+    if (!ctx.state) return;
+    if (ctx.state.activeTool && !ctx.state.over) {
+      void executeTool(id, ctx.state.activeTool);
+      hud.setSelectedPerson(id, ctx.state, ctx.ward);
+    } else {
+      hud.setSelectedPerson(id, ctx.state, ctx.ward);
+    }
+  };
+
+  scene.onBackgroundClick = () => {
+    if (!ctx.state) return;
+    hud.setSelectedPerson(null, ctx.state, ctx.ward);
+  };
+
+  hud.onTogglePlay = () => {
+    if (!ctx.state) return;
+    const s = ctx.state;
+    // If resuming from CCTV replay during live game, jump back to LIVE
+    if (s.paused && !s.replayMode && Math.abs(s.viewT - s.liveT) > 15) {
+      commitState({ ...s, viewT: s.liveT, paused: false });
+    } else if (s.over && !s.replayMode) {
+      // Restart replay from start
+      commitState({ ...s, replayMode: true, viewT: s.mission.startT, paused: false }, true);
+    } else {
+      commitState({ ...s, paused: !s.paused });
+    }
+  };
+
+  hud.onRewind = () => {
+    if (!ctx.state) return;
+    commitState(setViewTime({ ...ctx.state, paused: true }, ctx.state.viewT - 1_800));
+  };
+
+  hud.onCycleSpeed = () => {
+    if (!ctx.state) return;
+    const idx = SPEEDS.findIndex(sp => sp.secsPerRealSec === ctx.state!.speed);
+    const nextSpd = SPEEDS[(idx + 1) % SPEEDS.length].secsPerRealSec;
+    commitState({ ...ctx.state, speed: nextSpd });
+  };
+
+  hud.onSkipNext = () => {
+    if (!ctx.state || ctx.state.over) return;
+    const targetT = nextEventTime(ctx.state, ctx.ward);
+    const delta = Math.max(60, targetT - ctx.state.liveT + 1);
+    const unpaused = { ...ctx.state, paused: false, viewT: ctx.state.liveT };
+    commitState(advanceClock(unpaused, ctx.ward, delta), true);
+  };
+
+  hud.onScrub = (t: number) => {
+    if (!ctx.state) return;
+    commitState(setViewTime({ ...ctx.state, paused: true }, t));
+  };
+
+  hud.onJumpLive = () => {
+    if (!ctx.state || ctx.state.replayMode) return;
+    commitState({ ...ctx.state, viewT: ctx.state.liveT });
+  };
+
+  hud.onSelectTool = (tool: ToolId) => {
+    if (!ctx.state) return;
+    commitState(setActiveTool(ctx.state, tool));
+  };
+
+  hud.onQuickAction = (personId: number, tool: Exclude<ToolId, null>) => {
+    void executeTool(personId, tool);
+  };
+
+  hud.onResetCam = () => scene.resetCamera();
+  hud.onOpenMissions = () => openMissionSelect();
+
+  hud.onFinishEarly = () => {
+    if (!ctx.state) return;
+    if (ctx.state.over) {
+      hud.showDebrief(ctx.state, ctx.ward);
+      return;
+    }
+    // Fast-forward cleanly to mission end to evaluate current containment
+    let s = { ...ctx.state, paused: false, viewT: ctx.state.liveT };
+    let guard = 0;
+    while (!s.over && guard++ < 60) {
+      const nt = nextEventTime(s, ctx.ward);
+      s = advanceClock(s, ctx.ward, Math.max(60, nt - s.liveT + 1));
+      if (s.paused && !s.over) s = { ...s, paused: false };
+    }
+    commitState(s, true);
+  };
+
+  hud.onExploreReplay = () => {
+    if (!ctx.state) return;
+    commitState({
+      ...ctx.state,
+      replayMode: true,
+      viewT: ctx.state.mission.startT,
+      paused: false,
+      speed: SPEEDS[1].secsPerRealSec,
+    }, true);
+  };
+
+  hud.onRetry = () => {
+    if (!ctx.state) return;
+    startMission(ctx.state.outbreak.id);
+  };
+
+  hud.onNextMission = () => {
+    if (!ctx.state) return;
+    const idx = ctx.catalogue.findIndex(m => m.id === ctx.state!.outbreak.id);
+    const next = ctx.catalogue[(idx + 1) % ctx.catalogue.length];
+    startMission(next.id);
+  };
+
+  // Keyboard shortcuts: Space (Play/Pause), 1/2/3 (Action Cards), Escape (cancel tool)
+  document.addEventListener("keydown", e => {
+    if (!ctx.state) return;
+    if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
+    if (e.code === "Space") {
+      e.preventDefault();
+      hud.onTogglePlay?.();
+    } else if (e.key === "1") {
+      hud.onSelectTool?.("swab");
+    } else if (e.key === "2") {
+      hud.onSelectTool?.("quarantine");
+    } else if (e.key === "3") {
+      hud.onSelectTool?.("trace");
+    } else if (e.key === "Escape") {
+      commitState({ ...ctx.state, activeTool: null });
+      hud.setSelectedPerson(null, ctx.state, ctx.ward);
+    }
+  });
+}
 
 boot().catch(err => {
-  status(`Error: ${err.message}`);
+  setStatus(`Boot error: ${err instanceof Error ? err.message : String(err)}`);
   console.error(err);
 });

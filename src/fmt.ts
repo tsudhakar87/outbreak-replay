@@ -22,8 +22,9 @@ export function fmtShort(s: number): string {
   return `D${day + 1} ${pad(rem / 3_600)}:${pad((rem % 3_600) / 60)}`;
 }
 
-/** "N min" or "N h Mm" */
+/** "20s", "N min", or "N h Mm" */
 export function fmtDuration(s: number): string {
+  if (s < 60) return `${Math.max(1, Math.round(s))}s`;
   const m = Math.round(s / 60);
   if (m < 60) return `${m} min`;
   return `${Math.floor(m / 60)} h ${m % 60} min`;

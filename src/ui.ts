@@ -1,479 +1,578 @@
 /**
- * ui.ts — Sidebar for Outbreak Detective.
+ * ui.ts — Tactile Game HUD for Outbreak Replay (Live Shift Commander).
  *
- * Layout:
- *   • Case header   — always visible
- *   • Budget strip  — compact OBS / SCAN / HINT counts, always visible
- *   • Tab bar       — Guide | Tools | Evidence
- *       Guide:    Guide card + Inspector (person or contact)
- *       Tools:    Full budget cards + Timeline window
- *       Evidence: Pinned strings + Activity log + Cypher
- *   • Footer        — File Report / ← Missions, always visible
+ * Floating widgets over the full-viewport 3D miniature hospital:
+ *   - Top-Left:    Brand + Case pill + Reset Cam / Cases buttons + Role legend
+ *   - Top-Center:  CCTV Replay Bar (Rewind, Play/Pause, Speed, Skip, Clock, Scrubber)
+ *   - Top-Right:   Outbreak Scorecard + live toast notifications
+ *   - Bottom-Left: Quick-inspect card when clicking any figure
+ *   - Bottom-Ctr:  3 chunky Action Cards (Rapid Swab, Quarantine, Relate Graph Trace)
+ *   - Bottom-Right: Collapsible Relate Cypher drawer (syntax-highlighted + Copy CLI)
+ *   - Debrief:     Timeline Comparison (No Tracing vs Direct-Only vs Your Graph Trace)
  */
+import type { GameState, MissionMeta, PolicyBenchmark, ToolId, Ward } from "./types.js";
+import { computeTimelineOutcomes, evaluateBenchmark, nextEventTime, SPEEDS } from "./game.js";
+import { fmtShort, fmtTime, ROLE_LABEL } from "./fmt.js";
 
-import type { Contact, FinishResult, GameState, StringPin, Ward } from "./types.js";
-import { BUDGET, TOTAL_S } from "./game.js";
-import { fmtTime, fmtDuration, ROLE_LABEL, shortId } from "./fmt.js";
+// ─── Crisp inline SVGs for the 3 chunky Action Cards ──────────────────────────
 
-type Tab = "guide" | "tools" | "evidence";
+const SVG_SWAB = `<svg viewBox="0 0 64 64" width="48" height="48" fill="none">
+  <rect x="28" y="8" width="8" height="34" rx="4" transform="rotate(38 32 25)" fill="#1f6349"/>
+  <ellipse cx="43" cy="18" rx="9" ry="12" transform="rotate(38 43 18)" fill="#fff" stroke="#1f6349" stroke-width="2.5"/>
+  <path d="M16 44l6 6M14 52l4 4" stroke="#2d8a65" stroke-width="3" stroke-linecap="round"/>
+  <circle cx="22" cy="20" r="3" fill="#4cd995"/>
+  <path d="M46 42h8M50 38v8" stroke="#2d8a65" stroke-width="3" stroke-linecap="round"/>
+</svg>`;
 
-export class UI {
-  // ── Callbacks ────────────────────────────────────────────────────────────────
-  onCursorChange: ((cursor: number) => void)                             | null = null;
-  onObserve:      ((id: number) => void)                                 | null = null;
-  onScan:         ((id: number) => void)                                 | null = null;
-  onPin:          ((pin: Omit<StringPin, "locked" | "correct">) => void) | null = null;
-  onUnpin:        ((to: number) => void)                                 | null = null;
-  onHint:         (() => void)                                           | null = null;
-  onFinish:       (() => void)                                           | null = null;
-  onBack:         (() => void)                                           | null = null;
+const SVG_QUAR = `<svg viewBox="0 0 64 64" width="48" height="48" fill="none">
+  <path d="M32 7L12 15v15c0 13.5 8.6 24.4 20 27 11.4-2.6 20-13.5 20-27V15L32 7z" fill="#fff7e6" stroke="#b86e0c" stroke-width="3.2"/>
+  <rect x="24" y="29" width="16" height="13" rx="3" fill="#d97706"/>
+  <path d="M27 29v-4a5 5 0 0110 0v4" stroke="#8a4c04" stroke-width="3" stroke-linecap="round"/>
+  <circle cx="32" cy="35.5" r="2" fill="#fff7e6"/>
+</svg>`;
 
-  private el:          HTMLElement;
-  private _state:      GameState | null = null;
-  private _ward:       Ward | null = null;
-  private _selPerson:  number  | null = null;
-  private _selContact: Contact | null = null;
-  private _activeTab:  Tab = "guide";
+const SVG_TRACE = `<svg viewBox="0 0 64 64" width="48" height="48" fill="none">
+  <path d="M14 44 L28 28 L40 34 L52 16" stroke="#c7522a" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"/>
+  <circle cx="14" cy="44" r="6" fill="#ffcf5c" stroke="#7a3214" stroke-width="2.5"/>
+  <circle cx="28" cy="28" r="5.5" fill="#fff" stroke="#c7522a" stroke-width="2.5"/>
+  <circle cx="40" cy="34" r="5.5" fill="#fff" stroke="#c7522a" stroke-width="2.5"/>
+  <circle cx="52" cy="16" r="6.5" fill="#ff5e62" stroke="#7a1c1e" stroke-width="2.5"/>
+</svg>`;
 
-  getSelectedPerson  = (): number  | null => this._selPerson;
-  getSelectedContact = (): Contact | null => this._selContact;
+function highlightCypher(src: string): string {
+  const esc = src
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;");
+  return esc
+    .replace(/\b(MATCH|WHERE|RETURN|UNWIND|WITH|AS|AND|NOT|IN|ORDER BY|DESC|ASC|LIMIT|UNION|DISTINCT)\b/g, '<span class="kw">$1</span>')
+    .replace(/(:Person|:CONTACT|:INFECTED|:Outbreak)/g, '<span class="lbl">$1</span>')
+    .replace(/(\$[a-zA-Z_][a-zA-Z0-9_]*)/g, '<span class="var">$1</span>');
+}
 
-  constructor(container: HTMLElement) {
-    this.el = container;
-    this.el.innerHTML = `
-      <div id="ui-case-header"></div>
-      <div id="ui-budget" class="budget-strip"></div>
+export class GameHUD {
+  onTogglePlay:    (() => void) | null = null;
+  onRewind:        (() => void) | null = null;
+  onCycleSpeed:    (() => void) | null = null;
+  onSkipNext:      (() => void) | null = null;
+  onScrub:         ((t: number) => void) | null = null;
+  onJumpLive:      (() => void) | null = null;
+  onSelectTool:    ((tool: ToolId) => void) | null = null;
+  onQuickAction:   ((personId: number, tool: Exclude<ToolId, null>) => void) | null = null;
+  onResetCam:      (() => void) | null = null;
+  onOpenMissions:  (() => void) | null = null;
+  onFinishEarly:   (() => void) | null = null;
+  onExploreReplay: (() => void) | null = null;
+  onRetry:         (() => void) | null = null;
+  onNextMission:   (() => void) | null = null;
 
-      <div class="tab-bar">
-        <button class="tab-btn tab-active" data-tab="guide">Guide</button>
-        <button class="tab-btn" data-tab="tools">Tools</button>
-        <button class="tab-btn evidence-tab" data-tab="evidence">
-          Evidence<span class="evidence-badge" id="evidence-badge" style="display:none"></span>
+  private hudEl: HTMLElement;
+  private debriefEl: HTMLElement;
+  private cypherOpen = false;
+  private selectedPersonId: number | null = null;
+  private lastCopiedAt = 0;
+
+  // Cached DOM refs created once
+  private caseTitleEl!: HTMLElement;
+  private playBtn!: HTMLButtonElement;
+  private speedBtn!: HTMLButtonElement;
+  private skipBtn!: HTMLButtonElement;
+  private clockEl!: HTMLElement;
+  private modeEl!: HTMLElement;
+  private scrubInput!: HTMLInputElement;
+  private scrubMinEl!: HTMLElement;
+  private scrubMaxEl!: HTMLElement;
+  private metricInfEl!: HTMLElement;
+  private metricAvEl!: HTMLElement;
+  private metricQuarEl!: HTMLElement;
+  private toastsEl!: HTMLElement;
+  private bannerEl!: HTMLElement;
+  private personCardEl!: HTMLElement;
+  private cardSwab!: HTMLButtonElement;
+  private cardQuar!: HTMLButtonElement;
+  private cardTrace!: HTMLButtonElement;
+  private countSwab!: HTMLElement;
+  private countQuar!: HTMLElement;
+  private countTrace!: HTMLElement;
+  private cypherPanel!: HTMLElement;
+  private cypherToggleBtn!: HTMLButtonElement;
+  private cypherTitleEl!: HTMLElement;
+  private cypherCodeEl!: HTMLElement;
+  private cypherParamsEl!: HTMLElement;
+  private cypherCopyBtn!: HTMLButtonElement;
+  private lastCliCmd = "";
+  private debriefShownForOver = false;
+
+  constructor(hudEl: HTMLElement, debriefEl: HTMLElement) {
+    this.hudEl = hudEl;
+    this.debriefEl = debriefEl;
+    this._mountHUD();
+  }
+
+  private _mountHUD(): void {
+    this.hudEl.innerHTML = `
+      <!-- Top-Left Brand & Case -->
+      <div class="hud-brand hud-box">
+        <div class="brand-row">
+          <div class="brand-title">OUTBREAK <span>REPLAY</span></div>
+        </div>
+        <div class="case-pill-row">
+          <span class="hud-chip" id="hud-case-title">Case 01</span>
+          <button class="hud-btn-sm" id="hud-cases-btn">Cases</button>
+          <button class="hud-btn-sm" id="hud-cam-btn">Reset View</button>
+        </div>
+        <div class="role-legend">
+          <span><i class="dot dot-nur"></i>Nurse</span>
+          <span><i class="dot dot-med"></i>Doctor</span>
+          <span><i class="dot dot-pat"></i>Patient</span>
+          <span><i class="dot dot-adm"></i>Admin</span>
+        </div>
+      </div>
+
+      <!-- Top-Center CCTV Replay Bar -->
+      <div class="hud-cctv hud-box">
+        <div class="cctv-top">
+          <div class="cctv-controls">
+            <button class="cctv-btn" id="btn-rewind" title="Rewind CCTV 30 min">⏪ -30m</button>
+            <button class="cctv-btn cctv-btn-play" id="btn-play" title="Play / Pause [Space]">▶ Play</button>
+            <button class="cctv-btn" id="btn-speed" title="Playback Speed">1x</button>
+            <button class="cctv-btn cctv-btn-skip" id="btn-skip" title="Jump to next alert or averted event">⏭ Next</button>
+          </div>
+          <div class="cctv-clock-wrap">
+            <div class="cctv-clock" id="hud-clock">Day 1 00:00</div>
+            <div class="cctv-mode live" id="hud-mode"><span class="live-dot"></span>LIVE</div>
+          </div>
+        </div>
+        <div class="cctv-scrub-row">
+          <span class="cctv-scrub-label" id="scrub-min">D1 00:00</span>
+          <input type="range" class="cctv-scrub" id="cctv-scrub" min="0" max="100" value="100" />
+          <span class="cctv-scrub-label" id="scrub-max">LIVE</span>
+        </div>
+      </div>
+
+      <!-- Top-Right Outbreak Scorecard & Toasts -->
+      <div class="hud-score hud-box">
+        <div class="score-card">
+          <div class="score-header">
+            <span>Outbreak Scorecard</span>
+            <button class="hud-btn-sm" id="btn-debrief" style="padding:2px 8px;font-size:10px">Debrief</button>
+          </div>
+          <div class="score-metrics">
+            <div class="metric">
+              <span class="metric-val val-coral" id="m-inf">0</span>
+              <span class="metric-lbl">Detected</span>
+            </div>
+            <div class="metric">
+              <span class="metric-val val-mint" id="m-av">0</span>
+              <span class="metric-lbl">Averted</span>
+            </div>
+            <div class="metric">
+              <span class="metric-val val-gold" id="m-quar">0</span>
+              <span class="metric-lbl">Isolated</span>
+            </div>
+          </div>
+        </div>
+        <div class="toast-list" id="hud-toasts"></div>
+      </div>
+
+      <!-- Context Banner -->
+      <div class="hud-banner hud-box tone-info" id="hud-banner">Monitoring live ward shift…</div>
+
+      <!-- Bottom-Left Selected Person Quick-Action Card -->
+      <div class="hud-person-card hud-box" id="hud-person-card"></div>
+
+      <!-- Bottom-Center 3 Chunky Action Cards -->
+      <div class="hud-dock hud-box">
+        <button class="action-card card-swab" id="card-swab" title="Confirm Clean / Incubating / Contagious [1]">
+          <div class="card-title">Rapid Swab</div>
+          <div class="card-art">${SVG_SWAB}</div>
+          <div class="card-footer"><span class="card-key">1</span><span class="card-count" id="cnt-swab">6</span></div>
+        </button>
+        <button class="action-card card-quar" id="card-quar" title="Isolate person in Quarantine Room at NOW [2]">
+          <div class="card-title">Quarantine</div>
+          <div class="card-art">${SVG_QUAR}</div>
+          <div class="card-footer"><span class="card-key">2</span><span class="card-count" id="cnt-quar">2</span></div>
+        </button>
+        <button class="action-card card-trace" id="card-trace" title="Run Neo4j Relate Backward & Forward Trace [3]">
+          <div class="card-title">Relate Graph Trace</div>
+          <div class="card-art">${SVG_TRACE}</div>
+          <div class="card-footer"><span class="card-key">3</span><span class="card-count" id="cnt-trace">4</span></div>
         </button>
       </div>
 
-      <div class="tab-pane tab-pane-active" data-pane="guide">
-        <div id="ui-guide"></div>
-        <div id="ui-inspector" class="ui-section"></div>
-      </div>
-
-      <div class="tab-pane" data-pane="tools">
-        <div id="ui-tools"></div>
-        <div id="ui-timeline" class="ui-section"></div>
-      </div>
-
-      <div class="tab-pane" data-pane="evidence">
-        <div id="ui-evidence"  class="ui-section"></div>
-        <div id="ui-log"       class="ui-section"></div>
-        <div id="ui-cypher"    class="ui-section">
-          <button class="cypher-toggle" id="cypher-toggle">▸ Cypher</button>
-          <pre id="cypher-body"></pre>
-        </div>
-      </div>
-
-      <div class="ui-footer">
-        <button id="ui-finish-btn" class="finish-btn">File Report</button>
-        <div class="footer-row">
-          <button id="ui-hint-btn" class="hint-btn">Hint <kbd>H</kbd></button>
-          <button id="ui-back-btn" class="back-btn">← Back</button>
-        </div>
-      </div>
-    `;
-
-    // Tab switching
-    this.el.querySelectorAll<HTMLButtonElement>(".tab-btn").forEach(btn => {
-      btn.addEventListener("click", () => this._switchTab(btn.dataset.tab as Tab));
-    });
-
-    // Cypher toggle
-    this.el.querySelector("#cypher-toggle")!.addEventListener("click", () => {
-      const body = this.el.querySelector("#cypher-body") as HTMLElement;
-      const btn  = this.el.querySelector("#cypher-toggle") as HTMLElement;
-      const open = body.style.display === "block";
-      body.style.display = open ? "none" : "block";
-      btn.textContent    = open ? "▸ Cypher" : "▾ Cypher";
-    });
-
-    this.el.querySelector("#ui-hint-btn")!.addEventListener("click",   () => this.onHint?.());
-    this.el.querySelector("#ui-finish-btn")!.addEventListener("click", () => this.onFinish?.());
-    this.el.querySelector("#ui-back-btn")!.addEventListener("click",   () => this.onBack?.());
-  }
-
-  // ── Public API ───────────────────────────────────────────────────────────────
-
-  draw(state: GameState, ward: Ward): void {
-    this._state = state;
-    this._ward  = ward;
-    this._drawHeader(state, ward);
-    this._drawBudgetStrip(state);
-    this._drawGuide(state, ward);
-    this._drawTools(state);
-    this._drawInspector();
-    this._drawEvidence(state, ward);
-    this._drawTimeline(state);
-    this._drawLog(state);
-    this._updateEvidenceBadge(state);
-
-    (this.el.querySelector("#ui-hint-btn")   as HTMLButtonElement).disabled = state.budget.hints <= 0 || state.over;
-    (this.el.querySelector("#ui-finish-btn") as HTMLButtonElement).disabled = state.over;
-  }
-
-  selectPerson(id: number | null): void {
-    this._selPerson  = id;
-    this._selContact = null;
-    if (id !== null) this._switchTab("guide");
-    this._drawInspector();
-    if (this._state && this._ward) this._drawGuide(this._state, this._ward);
-  }
-
-  selectContact(contact: Contact | null): void {
-    this._selContact = contact;
-    this._selPerson  = null;
-    if (contact !== null) this._switchTab("guide");
-    this._drawInspector();
-    if (this._state && this._ward) this._drawGuide(this._state, this._ward);
-  }
-
-  showCypher(cypher: string, params: unknown, elapsed_ms: number): void {
-    const body = this.el.querySelector("#cypher-body") as HTMLElement;
-    body.textContent = `// ${elapsed_ms.toFixed(0)} ms\n${cypher}\n\n// params:\n${JSON.stringify(params, null, 2)}`;
-  }
-
-  drawFinish(result: FinishResult): void {
-    this._switchTab("evidence");
-
-    this.el.querySelector("#ui-inspector")!.innerHTML = `
-      <div class="result-card">
-        <div class="result-rank">${result.rank}</div>
-        <div class="result-scores">
-          <div class="result-stat">
-            <span class="result-num ${result.you / result.total >= 0.7 ? "good" : result.you / result.total >= 0.4 ? "ok" : "bad"}">${result.you}/${result.total}</span>
-            <span class="result-label">Your strings</span>
+      <!-- Bottom-Right Collapsible Relate Cypher Drawer -->
+      <div class="hud-cypher hud-box">
+        <div class="cypher-panel" id="cypher-panel">
+          <div class="cypher-panel-head">
+            <span id="cypher-title">RELATE CYPHER</span>
+            <button class="cypher-copy-btn" id="cypher-copy">Copy CLI</button>
           </div>
-          <div class="result-stat">
-            <span class="result-num">${result.graph}/${result.total}</span>
-            <span class="result-label">Graph algo</span>
-          </div>
+          <pre class="cypher-code" id="cypher-code">// Play Rapid Swab or Relate Graph Trace to inspect live Cypher</pre>
+          <div class="cypher-params" id="cypher-params"></div>
         </div>
-        ${result.wrong ? `<div class="result-warn">✗ ${result.wrong} wrong string${result.wrong > 1 ? "s" : ""}</div>` : ""}
-        ${result.missed.length ? `<div class="result-warn">Missing: ${result.missed.map(id => {
-          const p = this._ward?.byId.get(id);
-          return p ? shortId(p.role, id) : String(id);
-        }).join(", ")}</div>` : ""}
-        <div class="result-hint">True chain shown in scene.</div>
+        <button class="cypher-toggle" id="cypher-toggle">
+          <span>▸ Relate Cypher</span>
+          <span class="cypher-ms" id="cypher-ms">WASM</span>
+        </button>
       </div>
     `;
 
-    this.el.querySelector("#ui-guide")!.innerHTML = `
-      <div class="guide-card guide-done">
-        <div class="guide-text">Case closed. Review the true transmission chain in the 3D view.</div>
-      </div>
-    `;
+    // Bind refs
+    const q = <T extends HTMLElement>(sel: string) => this.hudEl.querySelector(sel) as T;
+    this.caseTitleEl     = q("#hud-case-title");
+    this.playBtn         = q("#btn-play");
+    this.speedBtn        = q("#btn-speed");
+    this.skipBtn         = q("#btn-skip");
+    this.clockEl         = q("#hud-clock");
+    this.modeEl          = q("#hud-mode");
+    this.scrubInput      = q("#cctv-scrub");
+    this.scrubMinEl      = q("#scrub-min");
+    this.scrubMaxEl      = q("#scrub-max");
+    this.metricInfEl     = q("#m-inf");
+    this.metricAvEl      = q("#m-av");
+    this.metricQuarEl    = q("#m-quar");
+    this.toastsEl        = q("#hud-toasts");
+    this.bannerEl        = q("#hud-banner");
+    this.personCardEl    = q("#hud-person-card");
+    this.cardSwab        = q("#card-swab");
+    this.cardQuar        = q("#card-quar");
+    this.cardTrace       = q("#card-trace");
+    this.countSwab       = q("#cnt-swab");
+    this.countQuar       = q("#cnt-quar");
+    this.countTrace      = q("#cnt-trace");
+    this.cypherPanel     = q("#cypher-panel");
+    this.cypherToggleBtn = q("#cypher-toggle");
+    this.cypherTitleEl   = q("#cypher-title");
+    this.cypherCodeEl    = q("#cypher-code");
+    this.cypherParamsEl  = q("#cypher-params");
+    this.cypherCopyBtn   = q("#cypher-copy");
 
-    (this.el.querySelector("#ui-hint-btn")   as HTMLButtonElement).disabled = true;
-    (this.el.querySelector("#ui-finish-btn") as HTMLButtonElement).disabled = true;
-  }
-
-  // ── Tab control ──────────────────────────────────────────────────────────────
-
-  private _switchTab(tab: Tab): void {
-    if (this._activeTab === tab) return;
-    this._activeTab = tab;
-
-    this.el.querySelectorAll(".tab-btn").forEach(btn => {
-      btn.classList.toggle("tab-active", (btn as HTMLElement).dataset.tab === tab);
+    // Wire events
+    q("#hud-cases-btn").addEventListener("click", () => this.onOpenMissions?.());
+    q("#hud-cam-btn").addEventListener("click", () => this.onResetCam?.());
+    q("#btn-rewind").addEventListener("click", () => this.onRewind?.());
+    q("#btn-debrief").addEventListener("click", () => this.onFinishEarly?.());
+    this.playBtn.addEventListener("click", () => this.onTogglePlay?.());
+    this.speedBtn.addEventListener("click", () => this.onCycleSpeed?.());
+    this.skipBtn.addEventListener("click", () => this.onSkipNext?.());
+    this.modeEl.addEventListener("click", () => this.onJumpLive?.());
+    this.scrubInput.addEventListener("input", () => {
+      this.onScrub?.(Number(this.scrubInput.value));
     });
-    this.el.querySelectorAll<HTMLElement>(".tab-pane").forEach(pane => {
-      pane.classList.toggle("tab-pane-active", pane.dataset.pane === tab);
+
+    this.cardSwab.addEventListener("click", () => this.onSelectTool?.("swab"));
+    this.cardQuar.addEventListener("click", () => this.onSelectTool?.("quarantine"));
+    this.cardTrace.addEventListener("click", () => this.onSelectTool?.("trace"));
+
+    this.cypherToggleBtn.addEventListener("click", () => {
+      this.cypherOpen = !this.cypherOpen;
+      this.cypherPanel.classList.toggle("open", this.cypherOpen);
+      const arrow = this.cypherOpen ? "▾" : "▸";
+      const label = this.cypherToggleBtn.querySelector("span")!;
+      label.textContent = `${arrow} Relate Cypher`;
+    });
+
+    this.cypherCopyBtn.addEventListener("click", async () => {
+      if (!this.lastCliCmd) return;
+      try {
+        await navigator.clipboard.writeText(this.lastCliCmd);
+      } catch {
+        // Fallback when clipboard permissions are restricted
+      }
+      this.lastCopiedAt = performance.now();
+      this.cypherCopyBtn.textContent = "Copied!";
+      setTimeout(() => {
+        if (performance.now() - this.lastCopiedAt >= 1400) {
+          this.cypherCopyBtn.textContent = "Copy CLI";
+        }
+      }, 1500);
     });
   }
 
-  // ── Budget strip (always visible, compact) ───────────────────────────────────
-
-  private _drawBudgetStrip(state: GameState): void {
-    this.el.querySelector("#ui-budget")!.innerHTML = `
-      <span class="bud-pill bud-obs"  title="Observations remaining">OBS ${state.budget.obs}</span>
-      <span class="bud-pill bud-scan" title="Scans remaining">SCAN ${state.budget.scans}</span>
-      <span class="bud-pill bud-hint" title="Hints remaining">HINT ${state.budget.hints}</span>
-    `;
+  setVisible(visible: boolean): void {
+    this.hudEl.style.display = visible ? "block" : "none";
+    if (!visible) {
+      this.debriefEl.classList.remove("open");
+      this.debriefShownForOver = false;
+      this.selectedPersonId = null;
+    }
   }
 
-  private _updateEvidenceBadge(state: GameState): void {
-    const badge = this.el.querySelector("#evidence-badge") as HTMLElement;
-    if (state.strings.length > 0) {
-      badge.textContent = String(state.strings.length);
-      badge.style.display = "inline";
+  setSelectedPerson(personId: number | null, state: GameState | null, ward: Ward | null): void {
+    this.selectedPersonId = personId;
+    if (state && ward) this._renderPersonCard(state, ward);
+  }
+
+  resetDebriefFlag(): void {
+    this.debriefShownForOver = false;
+    this.debriefEl.classList.remove("open");
+  }
+
+  /** Sync all HUD elements to current GameState. */
+  render(state: GameState, ward: Ward): void {
+    const { mission } = state;
+
+    this.caseTitleEl.textContent = mission.title;
+
+    // CCTV controls
+    this.playBtn.textContent = state.paused ? "▶ Play" : "⏸ Pause";
+    this.playBtn.classList.toggle("is-paused", state.paused);
+
+    const spd = SPEEDS.find(s => s.secsPerRealSec === state.speed) ?? SPEEDS[0];
+    this.speedBtn.textContent = spd.label;
+
+    const nextT = nextEventTime(state, ward);
+    this.skipBtn.disabled = state.over || nextT <= state.liveT + 30;
+
+    this.clockEl.textContent = fmtTime(state.viewT);
+    const isLive = !state.replayMode && Math.abs(state.viewT - state.liveT) < 15;
+    if (state.replayMode) {
+      this.modeEl.className = "cctv-mode replay";
+      this.modeEl.innerHTML = "TIMELINE B REPLAY";
+    } else if (isLive) {
+      this.modeEl.className = "cctv-mode live";
+      this.modeEl.innerHTML = `<span class="live-dot"></span>LIVE`;
     } else {
-      badge.style.display = "none";
+      this.modeEl.className = "cctv-mode replay";
+      this.modeEl.innerHTML = `CCTV · Jump to LIVE ↗`;
     }
-  }
 
-  // ── Guide card ───────────────────────────────────────────────────────────────
+    // Scrubber range
+    const maxScrub = state.replayMode ? mission.endT : Math.max(mission.minViewT + 60, state.liveT);
+    this.scrubInput.min = String(mission.minViewT);
+    this.scrubInput.max = String(maxScrub);
+    this.scrubInput.value = String(Math.round(state.viewT));
+    this.scrubMinEl.textContent = fmtShort(mission.minViewT);
+    this.scrubMaxEl.textContent = state.replayMode ? fmtShort(mission.endT) : "LIVE";
 
-  private _drawGuide(state: GameState, ward: Ward): void {
-    const el = this.el.querySelector("#ui-guide")!;
-    if (state.over) return;
+    // Scorecard counters
+    const outcomes = computeTimelineOutcomes(ward, state.outbreak, state.quarantined);
+    const knownPos = new Set<number>([
+      ...state.detected.keys(),
+      ...[...state.swabbed.values()].filter(r => r.status !== "clean").map(r => r.personId),
+    ]);
+    const shownAverted = state.replayMode
+      ? outcomes.avertedEdges.length
+      : state.poppedAverted.size;
 
-    const { text, sub, step } = this._guideText(state, ward);
-    el.innerHTML = `
-      <div class="guide-card">
-        <div class="guide-step">Step ${step}</div>
-        <div class="guide-text">${text}</div>
-        ${sub ? `<div class="guide-sub">${sub}</div>` : ""}
-      </div>
-    `;
-  }
+    this.metricInfEl.textContent  = String(knownPos.size);
+    this.metricAvEl.textContent   = String(shownAverted);
+    this.metricQuarEl.textContent = String(state.quarantined.size);
 
-  private _guideText(state: GameState, ward: Ward): { text: string; sub?: string; step: number } {
-    const { obs, scans, hints } = state.budget;
-    const ob           = state.outbreak;
-    const originPerson = ward.byId.get(ob.origin)!;
-    const originLabel  = `<span class="role-${originPerson.role}">${ROLE_LABEL[originPerson.role]} ${shortId(originPerson.role, ob.origin)}</span>`;
+    // Live toasts (top 3)
+    this.toastsEl.innerHTML = state.alerts.slice(0, 3).map(a =>
+      `<div class="toast ${a.kind}">${a.message}</div>`
+    ).join("");
 
-    if (state.observed.size === 0) {
-      return { step: 1, text: `Click ${originLabel} in the scene, then press <kbd>O</kbd> to observe.`, sub: "Their contact network will appear." };
-    }
-    if (this._selPerson !== null) {
-      const id = this._selPerson;
-      const p  = ward.byId.get(id)!;
-      const label = `<span class="role-${p.role}">${shortId(p.role, id)}</span>`;
-      if (!state.observed.has(id) && obs > 0)   return { step: 2, text: `Observe ${label} to reveal contacts.`, sub: "Press <kbd>O</kbd> or click the button below." };
-      if (!state.scanned.has(id) && scans > 0)  return { step: 3, text: `Scan ${label} to test for infection.`, sub: "Press <kbd>S</kbd> or click Scan." };
-    }
-    if (this._selContact !== null) {
-      return { step: 4, text: "Pin a string — which direction did the virus travel?", sub: "Choose below." };
-    }
-    if (state.strings.length > 0) {
-      const locked = state.strings.filter(s => s.locked).length;
-      if (locked > 0) return { step: 5, text: `${locked} string${locked > 1 ? "s" : ""} confirmed! Keep following the chain.`, sub: `${state.strings.length}/${ob.infected_count} pinned.` };
-      return { step: 5, text: `${state.strings.length} string${state.strings.length > 1 ? "s" : ""} pinned — scan more to lock them.`, sub: hints > 0 ? "Press <kbd>H</kbd> for a Graph Hint." : "" };
-    }
-    if (obs < BUDGET.obs) return { step: 3, text: "Click an arc between two people to pin a string.", sub: `${obs} obs · ${scans} scans left` };
-    return { step: 2, text: "Click a person to observe their contacts.", sub: undefined };
-  }
-
-  // ── Tools tab ────────────────────────────────────────────────────────────────
-
-  private _drawTools(state: GameState): void {
-    this.el.querySelector("#ui-tools")!.innerHTML = `
-      <div class="tools-grid">
-        ${this._toolCard("Observe", state.budget.obs,   BUDGET.obs,   "cyan", "O", "Reveal contact network")}
-        ${this._toolCard("Scan",    state.budget.scans, BUDGET.scans, "gold", "S", "Test for infection")}
-        ${this._toolCard("Hint",    state.budget.hints, BUDGET.hints, "red",  "H", "Graph algorithm assist")}
-      </div>
-    `;
-  }
-
-  private _toolCard(label: string, left: number, total: number, color: string, key: string, desc: string): string {
-    const pct = left / total;
-    return `
-      <div class="tool-card tool-${color}${left === 0 ? " tool-spent" : ""}">
-        <div class="tool-top">
-          <span class="tool-count">${left}</span>
-          <kbd class="tool-key">${key}</kbd>
-        </div>
-        <div class="tool-label">${label}</div>
-        <div class="tool-bar"><div class="tool-bar-fill tool-fill-${color}" style="width:${Math.round(pct * 100)}%"></div></div>
-        <div class="tool-desc">${desc}</div>
-      </div>
-    `;
-  }
-
-  // ── Inspector ────────────────────────────────────────────────────────────────
-
-  private _drawInspector(): void {
-    const state = this._state;
-    const ward  = this._ward;
-    const el    = this.el.querySelector("#ui-inspector")!;
-    if (!state || !ward) { el.innerHTML = ""; return; }
-
-    if (this._selPerson !== null) {
-      this._renderPersonCard(el, state, ward, this._selPerson);
-    } else if (this._selContact !== null) {
-      this._renderContactCard(el, state, ward, this._selContact);
+    // Guidance banner
+    if (state.banner) {
+      this.bannerEl.style.display = "block";
+      this.bannerEl.className = `hud-banner hud-box tone-${state.banner.tone}`;
+      this.bannerEl.textContent = state.banner.text;
     } else {
-      el.innerHTML = `<div class="inspector-hint">Click a person or arc in the scene.</div>`;
+      this.bannerEl.style.display = "none";
+    }
+
+    // Action cards
+    this.countSwab.textContent  = String(state.budget.swabs);
+    this.countQuar.textContent  = String(state.budget.quarantines);
+    this.countTrace.textContent = String(state.budget.traces);
+
+    this.cardSwab.disabled  = state.over || state.budget.swabs <= 0;
+    this.cardQuar.disabled  = state.over || state.budget.quarantines <= 0;
+    this.cardTrace.disabled = state.over || state.budget.traces <= 0;
+
+    this.cardSwab.classList.toggle("active", state.activeTool === "swab");
+    this.cardQuar.classList.toggle("active", state.activeTool === "quarantine");
+    this.cardTrace.classList.toggle("active", state.activeTool === "trace");
+
+    // Cypher drawer
+    if (state.lastCypher) {
+      this.cypherTitleEl.textContent = `${state.lastCypher.label} · ${state.lastCypher.elapsedMs.toFixed(1)} ms`;
+      this.cypherCodeEl.innerHTML = highlightCypher(state.lastCypher.cypher);
+      this.cypherParamsEl.textContent = `params: ${JSON.stringify(state.lastCypher.params)}`;
+      this.lastCliCmd = state.lastCypher.cliCommand;
+      const msBadge = this.cypherToggleBtn.querySelector("#cypher-ms")!;
+      msBadge.textContent = `${state.lastCypher.elapsedMs.toFixed(1)} ms`;
+    }
+
+    // Quick person inspect card
+    this._renderPersonCard(state, ward);
+
+    // Auto-open debrief modal when mission ends
+    if (state.over && !state.replayMode && !this.debriefShownForOver) {
+      this.debriefShownForOver = true;
+      this.showDebrief(state, ward);
     }
   }
 
-  private _renderPersonCard(el: Element, state: GameState, ward: Ward, id: number): void {
-    const person   = ward.byId.get(id);
-    if (!person) { el.innerHTML = ""; return; }
+  private _renderPersonCard(state: GameState, ward: Ward): void {
+    const id = this.selectedPersonId;
+    if (id === null || state.over) {
+      this.personCardEl.classList.remove("open");
+      return;
+    }
+    const person = ward.byId.get(id);
+    if (!person) {
+      this.personCardEl.classList.remove("open");
+      return;
+    }
 
-    const canObs   = !state.observed.has(id) && state.budget.obs   > 0 && !state.over;
-    const canScan  = !state.scanned.has(id)  && state.budget.scans > 0 && !state.over;
-    const obsAlready  = state.observed.has(id);
-    const scanRes  = state.scanned.get(id);
-    const contacts = ward.adj.get(id)?.length ?? 0;
-    const infPin   = state.strings.find(s => s.to === id);
+    const isDet = state.detected.has(id);
+    const swab  = state.swabbed.get(id);
+    const qT    = state.quarantined.get(id);
 
-    const statusBadge = scanRes !== undefined
-      ? `<span class="person-badge ${scanRes ? "badge-infected" : "badge-clean"}">${scanRes ? "⚠ INFECTED" : "✓ CLEAN"}</span>`
-      : (obsAlready ? `<span class="person-badge badge-observed">OBSERVED</span>` : "");
+    let statusText = "Unscreened";
+    let statusCol = "#9eb1cc";
+    if (qT !== undefined) { statusText = "Quarantined"; statusCol = "#ffd15c"; }
+    else if (isDet || swab?.status === "contagious") { statusText = "Contagious"; statusCol = "#ff6464"; }
+    else if (swab?.status === "incubating") { statusText = "Incubating"; statusCol = "#f5a623"; }
+    else if (swab?.status === "clean") { statusText = "Clean"; statusCol = "#4cd995"; }
 
-    el.innerHTML = `
-      <div class="person-card role-accent-${person.role}">
-        <div class="person-header">
-          <div>
-            <div class="person-role role-${person.role}">${ROLE_LABEL[person.role]}</div>
-            <div class="person-id">${shortId(person.role, id)}</div>
-          </div>
-          ${statusBadge}
-        </div>
-        <div class="person-stats">
-          <div class="person-stat"><span class="pstat-val">${contacts}</span><span class="pstat-lbl">contacts</span></div>
-          <div class="person-stat"><span class="pstat-val">${obsAlready ? "✓" : "—"}</span><span class="pstat-lbl">observed</span></div>
-          <div class="person-stat"><span class="pstat-val">${scanRes !== undefined ? (scanRes ? "+" : "−") : "?"}</span><span class="pstat-lbl">scan</span></div>
-        </div>
-        ${infPin ? `<div class="person-string-hint">
-          Pinned from <span class="role-${ward.byId.get(infPin.from)?.role ?? "PAT"}">${shortId(ward.byId.get(infPin.from)?.role ?? "PAT", infPin.from)}</span>
-          at ${fmtTime(infPin.via_start)}${infPin.locked ? " 🔒" : ""}
-        </div>` : ""}
-        <div class="person-actions">
-          <button class="pact-btn obs-btn"  ${canObs  ? "" : "disabled"} data-action="obs"><span class="pact-key">O</span> Observe</button>
-          <button class="pact-btn scan-btn" ${canScan ? "" : "disabled"} data-action="scan"><span class="pact-key">S</span> Scan</button>
-        </div>
+    // Count contacts in past 24h up to liveT
+    const contacts = (ward.adj.get(id) ?? []).filter(c => c.start <= state.liveT && c.end >= state.liveT - 86_400);
+    const partners = new Set(contacts.map(c => (c.a === id ? c.b : c.a))).size;
+
+    this.personCardEl.classList.add("open");
+    this.personCardEl.innerHTML = `
+      <div class="pcard-head">
+        <span class="pcard-name">${ROLE_LABEL[person.role]} #${id}</span>
+        <span class="pcard-status" style="color:${statusCol}">${statusText}</span>
+      </div>
+      <div class="pcard-meta">${partners} ward contact${partners === 1 ? "" : "s"} in last 24 h</div>
+      <div class="pcard-actions">
+        <button class="pcard-btn swab" data-act="swab" ${state.budget.swabs <= 0 ? "disabled" : ""}>Swab</button>
+        <button class="pcard-btn trc"  data-act="trace" ${state.budget.traces <= 0 ? "disabled" : ""}>Trace</button>
+        <button class="pcard-btn quar" data-act="quarantine" ${state.budget.quarantines <= 0 || qT !== undefined ? "disabled" : ""}>Isolate</button>
       </div>
     `;
-    el.querySelector("[data-action=obs]")?.addEventListener("click",  () => this.onObserve?.(id));
-    el.querySelector("[data-action=scan]")?.addEventListener("click", () => this.onScan?.(id));
-  }
 
-  private _renderContactCard(el: Element, state: GameState, ward: Ward, c: Contact): void {
-    const pa = ward.byId.get(c.a);
-    const pb = ward.byId.get(c.b);
-    const la = pa ? shortId(pa.role, c.a) : String(c.a);
-    const lb = pb ? shortId(pb.role, c.b) : String(c.b);
-    const ra = pa?.role ?? "PAT";
-    const rb = pb?.role ?? "PAT";
-
-    const pctStart = Math.round((c.start / TOTAL_S) * 100);
-    const pctWidth = Math.max(1, Math.round((c.duration_s / TOTAL_S) * 100));
-
-    el.innerHTML = `
-      <div class="contact-card">
-        <div class="contact-header">Contact</div>
-        <div class="contact-parties">
-          <span class="contact-party role-${ra}">${la}</span>
-          <span class="contact-sep">↔</span>
-          <span class="contact-party role-${rb}">${lb}</span>
-        </div>
-        <div class="contact-meta">
-          <span>${fmtTime(c.start)}</span>
-          <span class="contact-dur-badge">${fmtDuration(c.duration_s)}</span>
-        </div>
-        <div class="contact-tl">
-          <div class="contact-tl-bar"><div class="contact-tl-fill" style="left:${pctStart}%;width:${pctWidth}%"></div></div>
-          <div class="contact-tl-labels"><span>D1</span><span>D2</span><span>D3</span><span>D4</span></div>
-        </div>
-        ${!state.over ? `
-        <div class="pin-label">Who infected whom?</div>
-        <div class="pin-row">
-          <button class="pin-btn" data-from="${c.a}" data-to="${c.b}">
-            <span class="role-${ra}">${la}</span> → <span class="role-${rb}">${lb}</span>
-          </button>
-          <button class="pin-btn" data-from="${c.b}" data-to="${c.a}">
-            <span class="role-${rb}">${lb}</span> → <span class="role-${ra}">${la}</span>
-          </button>
-        </div>` : ""}
-      </div>
-    `;
-    el.querySelectorAll<HTMLButtonElement>(".pin-btn").forEach(btn => {
+    this.personCardEl.querySelectorAll<HTMLButtonElement>(".pcard-btn").forEach(btn => {
       btn.addEventListener("click", () => {
-        this.onPin?.({ from: Number(btn.dataset.from), to: Number(btn.dataset.to), via_start: c.start, via_end: c.end });
+        const act = btn.dataset.act as Exclude<ToolId, null>;
+        this.onQuickAction?.(id, act);
       });
     });
   }
 
-  // ── Evidence tab ─────────────────────────────────────────────────────────────
+  showDebrief(state: GameState, ward: Ward): void {
+    const b: PolicyBenchmark = evaluateBenchmark(state, ward);
+    const maxCases = Math.max(1, b.baselineCases);
+    const pctBase   = 100;
+    const pctDirect = Math.round((b.directOnlyCases / maxCases) * 100);
+    const pctYours  = Math.round((b.yourCases / maxCases) * 100);
 
-  private _drawEvidence(state: GameState, ward: Ward): void {
-    const el = this.el.querySelector("#ui-evidence")!;
-    if (state.strings.length === 0) { el.innerHTML = `<div class="inspector-hint">No strings pinned yet.<br>Click an arc to pin a theory.</div>`; return; }
+    const summaryNote =
+      b.rank === "Gold"
+        ? `Brilliant containment! You severed the transmission hub early with zero unnecessary isolations, averting ${b.yourAverted} of ${b.baselineSecondary} secondary infections.`
+        : b.yourAverted > 0
+          ? `You averted ${b.yourAverted} secondary infection${b.yourAverted === 1 ? "" : "s"} (${b.percentAverted}%). Try tracing upstream earlier or combining backward + forward Relate queries for Gold!`
+          : `The outbreak slipped past containment. Hit Explore Replay to see the true transmission tree, then Retry Case to isolate the upstream hub!`;
 
-    const locked = state.strings.filter(s => s.locked).length;
-    el.innerHTML = `
-      <div class="evid-header">
-        <span class="sec-header">Evidence chain</span>
-        <span class="evid-count">${locked > 0 ? `🔒 ${locked} locked · ` : ""}${state.strings.length} pinned</span>
-      </div>
-      ${state.strings.map(s => {
-        const pa  = ward.byId.get(s.from);
-        const pb  = ward.byId.get(s.to);
-        const la  = pa ? shortId(pa.role, s.from) : String(s.from);
-        const lb  = pb ? shortId(pb.role, s.to)   : String(s.to);
-        const ra  = pa?.role ?? "PAT";
-        const rb  = pb?.role ?? "PAT";
-        const cls = s.locked ? "evid-locked" : (s.correct === false ? "evid-wrong" : "evid-pin");
-        const icon = s.locked ? "🔒" : (s.correct === false ? "✗" : "○");
-        const unpin = !s.locked && !state.over ? `<button class="evid-unpin" data-to="${s.to}" title="Remove">×</button>` : "";
-        return `<div class="evid-card ${cls}">
-          <span class="evid-icon">${icon}</span>
-          <span class="evid-chain"><span class="role-${ra}">${la}</span> → <span class="role-${rb}">${lb}</span></span>
-          <span class="evid-time">${fmtTime(s.via_start)}</span>
-          ${unpin}
-        </div>`;
-      }).join("")}
-    `;
-    el.querySelectorAll<HTMLButtonElement>(".evid-unpin").forEach(btn => {
-      btn.addEventListener("click", () => this.onUnpin?.(Number(btn.dataset.to)));
-    });
-  }
+    this.debriefEl.innerHTML = `
+      <div class="debrief-card">
+        <div class="debrief-top">
+          <div class="debrief-title">Timeline Comparison</div>
+          <span class="rank-badge rank-${b.rank}">${b.rank}</span>
+        </div>
 
-  // ── Timeline ─────────────────────────────────────────────────────────────────
+        <div class="bench-rows">
+          <div class="bench-row">
+            <div class="bench-head"><span>No Tracing (Baseline)</span><span style="color:var(--coral)">${b.baselineCases} cases</span></div>
+            <div class="bench-bar-bg"><div class="bench-bar-fill fill-base" style="width:${pctBase}%"></div></div>
+          </div>
+          <div class="bench-row">
+            <div class="bench-head"><span>Direct-Only Badge List (1-hop)</span><span style="color:var(--amber)">${b.directOnlyCases} cases · ${b.directOnlyQuarantined} isolated</span></div>
+            <div class="bench-bar-bg"><div class="bench-bar-fill fill-direct" style="width:${pctDirect}%"></div></div>
+          </div>
+          <div class="bench-row">
+            <div class="bench-head"><span>Your Graph Trace</span><span style="color:var(--mint)">${b.yourCases} cases · ${b.yourAverted} averted (-${b.percentAverted}%)</span></div>
+            <div class="bench-bar-bg"><div class="bench-bar-fill fill-yours" style="width:${pctYours}%"></div></div>
+          </div>
+        </div>
 
-  private _drawTimeline(state: GameState): void {
-    const el = this.el.querySelector("#ui-timeline")!;
-    const days = [
-      { label: "Day 1", center: 43_200 },
-      { label: "Day 2", center: 129_600 },
-      { label: "Day 3", center: 216_000 },
-      { label: "Day 4", center: 302_400 },
-    ];
-    const cursorDay = Math.floor(state.cursor / 86_400);
-    const loS = Math.max(0, state.cursor - state.winSecs / 2);
-    const hiS = Math.min(TOTAL_S, state.cursor + state.winSecs / 2);
+        <div class="debrief-note">
+          ${summaryNote}
+          ${b.unnecessaryQuarantines > 0 ? `<br/><strong>Note:</strong> ${b.unnecessaryQuarantines} clean staff/patient${b.unnecessaryQuarantines > 1 ? "s were" : " was"} isolated unnecessarily.` : ""}
+        </div>
 
-    el.innerHTML = `
-      <div class="tl-header">
-        <span class="sec-header">Time window</span>
-        <span class="tl-range">${fmtTime(loS)} – ${fmtTime(hiS)}</span>
-      </div>
-      <div class="tl-btns">
-        ${days.map((d, i) => `<button class="tl-btn${i === cursorDay ? " tl-active" : ""}" data-center="${d.center}">${d.label}</button>`).join("")}
-      </div>
-      <div class="tl-hint">Only contacts in this window affect the graph.</div>
-    `;
-    el.querySelectorAll<HTMLButtonElement>(".tl-btn").forEach(btn => {
-      btn.addEventListener("click", () => this.onCursorChange?.(Number(btn.dataset.center)));
-    });
-  }
-
-  // ── Log ──────────────────────────────────────────────────────────────────────
-
-  private _drawLog(state: GameState): void {
-    const el = this.el.querySelector("#ui-log")!;
-    if (state.log.length === 0) { el.innerHTML = ""; return; }
-    el.innerHTML = `
-      <div class="sec-header">Activity</div>
-      ${state.log.slice(0, 4).map((m, i) => `<div class="log-entry${i === 0 ? " log-latest" : ""}">${m}</div>`).join("")}
-    `;
-  }
-
-  // ── Case header ───────────────────────────────────────────────────────────────
-
-  private _drawHeader(state: GameState, ward: Ward): void {
-    const ob     = state.outbreak;
-    const origin = ward.byId.get(ob.origin)!;
-    this.el.querySelector("#ui-case-header")!.innerHTML = `
-      <div class="case-header">
-        <div class="case-id">${ob.id.toUpperCase()}</div>
-        <div class="case-detail">
-          <span class="role-${origin.role}">${ROLE_LABEL[origin.role]} ${shortId(origin.role, ob.origin)}</span>
-          <span class="case-sep">·</span>
-          <span class="case-meta">${ob.infected_count} exposed</span>
+        <div class="debrief-btns">
+          <button class="dbtn" id="db-replay">Explore Replay</button>
+          <button class="dbtn" id="db-retry">Retry Case</button>
+          <button class="dbtn dbtn-primary" id="db-next">Next Case →</button>
         </div>
       </div>
     `;
+
+    this.debriefEl.classList.add("open");
+    this.debriefEl.querySelector("#db-replay")!.addEventListener("click", () => {
+      this.debriefEl.classList.remove("open");
+      this.onExploreReplay?.();
+    });
+    this.debriefEl.querySelector("#db-retry")!.addEventListener("click", () => {
+      this.debriefEl.classList.remove("open");
+      this.onRetry?.();
+    });
+    this.debriefEl.querySelector("#db-next")!.addEventListener("click", () => {
+      this.debriefEl.classList.remove("open");
+      this.onNextMission?.();
+    });
+  }
+}
+
+/** Render the floating Mission Select modal over the live idling 3D hospital. */
+export function renderMissionSelect(
+  container: HTMLElement,
+  catalogue: MissionMeta[],
+  ward: Ward,
+  onPick: (outbreakId: string) => void,
+): void {
+  container.style.display = "flex";
+  container.innerHTML = `
+    <div class="ms-panel">
+      <div class="ms-header">
+        <div class="ms-title">OUTBREAK <span>REPLAY</span></div>
+        <div class="ms-sub">
+          Live Shift Commander — Real hospital sensor data (75 staff &amp; patients, 4 days, Lyon geriatric ward) running locally inside a <strong>Neo4j Relate</strong> graph.
+        </div>
+      </div>
+
+      <div class="ms-howto">
+        <div class="ms-step"><strong>1. Trace Backward</strong>Run Relate Cypher on a positive case to reveal likely upstream sources.</div>
+        <div class="ms-step"><strong>2. Rapid Swab</strong>Confirm who is silently incubating or actively contagious right now.</div>
+        <div class="ms-step"><strong>3. Quarantine</strong>Isolate the hub before their next shift and watch mint AVERTED shields pop!</div>
+      </div>
+
+      <div class="ms-grid" id="ms-grid"></div>
+
+      <div class="ms-footer">
+        Dataset: SocioPatterns Lyon Hospital (CC BY-NC-SA 3.0) · Powered by @relate/relate-wasm
+      </div>
+    </div>
+  `;
+
+  const grid = container.querySelector("#ms-grid")!;
+  for (const m of catalogue) {
+    const ob = ward.outbreaks.find(o => o.id === m.id)!;
+    const btn = document.createElement("button");
+    btn.className = "mission-btn";
+    btn.innerHTML = `
+      <div class="mb-left">
+        <div class="mb-title">
+          <span>${m.title}</span>
+          <span class="diff-pill diff-${m.difficulty}">${m.difficulty}</span>
+        </div>
+        <div class="mb-sub">${m.subtitle}</div>
+      </div>
+      <div class="mb-meta">
+        ${ob.infected_count} cases<br/>
+        ${m.budgets.quarantines} isolation${m.budgets.quarantines > 1 ? "s" : ""}
+      </div>
+    `;
+    btn.addEventListener("click", () => {
+      container.style.display = "none";
+      onPick(m.id);
+    });
+    grid.appendChild(btn);
   }
 }

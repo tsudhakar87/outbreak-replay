@@ -2,10 +2,16 @@
  * Typed async wrapper over the Relate WASM worker.
  *
  * Every method returns a QueryResult<T> that includes both the data rows
- * AND the Cypher string + params — so the UI can show exactly what query
- * ran for each game action.
+ * AND the Cypher string + params — so the UI can display and copy the exact
+ * Relate query for every game action.
  */
-import type { WardJson, WorkerResponse, WorkerError } from "./types.js";
+import type {
+  BackwardTraceRow,
+  ForwardExposureRow,
+  WardJson,
+  WorkerError,
+  WorkerResponse,
+} from "./types.js";
 
 export interface QueryResult<T> {
   rows: T[];
@@ -38,7 +44,7 @@ export class DB {
 
     this.worker.addEventListener("message", (e) => {
       const data = e.data as (WorkerResponse<unknown> | WorkerError) & { type?: string };
-      if (data.type) return; // init messages handled above
+      if (data.type) return;
       const p = this.pending.get(data.id);
       if (!p) return;
       this.pending.delete(data.id);
@@ -80,6 +86,14 @@ export class DB {
       person_id: number; infected_by: number;
       infected_at: number; via_start: number; via_end: number;
     }>("scan", { personId, outbreakId });
+  }
+
+  backwardTrace(cases: { id: number; t: number }[], windowStart: number, excluded: number[]) {
+    return this.call<BackwardTraceRow>("backward-trace", { cases, windowStart, excluded });
+  }
+
+  forwardExposure(personId: number, since: number, until: number, excluded: number[]) {
+    return this.call<ForwardExposureRow>("forward-exposure", { personId, since, until, excluded });
   }
 
   contagiousAt(outbreakId: string, t: number) {

@@ -1,0 +1,405 @@
+/**
+ * scene/overlays.ts — 3D Trace Ribbons, Averted Ghost Arcs, and Projected Callouts.
+ *
+ * Keeps the living ward uncluttered by showing high-signal overlays only:
+ *   1. Subtle pulsing rings around active contact clusters involving highlighted people.
+ *   2. Luminous golden-amber (backward source) & coral (forward exposure) 3D TubeGeometry
+ *      ribbons with travelling pulse beads when `Relate Graph Trace` is active.
+ *   3. Dashed translucent red ghost arcs + mint-green `AVERTED` shield badges whenever
+ *      a quarantined transmission is blocked.
+ *   4. Crisp projected HTML pins (`POSITIVE`, `INCUBATING`, `LIKELY SOURCE`, hover card,
+ *      quarantine padlock).
+ */
+import * as THREE from "three";
+import type { LiveContactPair } from "../choreography.js";
+import type { GameState, InfectedEdge, TraceRibbon, Ward } from "../types.js";
+import { computeTimelineOutcomes, edgeKey } from "../game.js";
+import { fmtDuration, fmtShort, ROLE_LABEL } from "../fmt.js";
+import type { CharacterLayer } from "./characters.js";
+
+interface AnimatedBead {
+  mesh: THREE.Mesh;
+  curve: THREE.CatmullRomCurve3;
+  phase: number;
+  speed: number;
+}
+
+interface RibbonLabel {
+  pos: THREE.Vector3;
+  html: string;
+}
+
+function disposeGroup(g: THREE.Group): void {
+  g.traverse(obj => {
+    if (obj instanceof THREE.Mesh || obj instanceof THREE.Line) {
+      (obj.geometry as THREE.BufferGeometry).dispose();
+      if (Array.isArray(obj.material)) obj.material.forEach(m => m.dispose());
+      else (obj.material as THREE.Material).dispose();
+    }
+  });
+  g.clear();
+}
+
+function makeArc(a: THREE.Vector3, b: THREE.Vector3, lift: number): THREE.CatmullRomCurve3 {
+  const mid = a.clone().add(b).multiplyScalar(0.5);
+  mid.y = Math.max(a.y, b.y) + lift;
+  return new THREE.CatmullRomCurve3([a.clone(), mid, b.clone()]);
+}
+
+export class OverlayLayer {
+  readonly group = new THREE.Group();
+  private contactGroup = new THREE.Group();
+  private traceGroup   = new THREE.Group();
+  private avertedGroup = new THREE.Group();
+  private beads: AnimatedBead[] = [];
+  private ribbonLabels: RibbonLabel[] = [];
+  private avertedLabels: RibbonLabel[] = [];
+  private lastSignature = "";
+  private lastPinsHtml = "";
+
+  constructor() {
+    this.group.add(this.contactGroup, this.traceGroup, this.avertedGroup);
+  }
+
+  /**
+   * Rebuild dynamic 3D ribbons/arcs whenever relevant state or character positions change.
+   */
+  sync(
+    state: GameState,
+    ward: Ward,
+    characters: CharacterLayer,
+    activePairs: LiveContactPair[],
+    force = false,
+  ): void {
+    const outcomes = computeTimelineOutcomes(ward, state.outbreak, state.quarantined);
+
+    // 1. Always refresh lightweight live-contact floor halos
+    disposeGroup(this.contactGroup);
+    const interesting = new Set<number>([
+      ...state.detected.keys(),
+      ...state.swabbed.keys(),
+      ...(state.traceOverlay?.ribbons.flatMap(r => [r.fromId, r.toId]) ?? []),
+    ]);
+    for (const pair of activePairs) {
+      const isHot = interesting.has(pair.a) || interesting.has(pair.b);
+      const col = isHot ? 0xff7b61 : 0x5fd4e0;
+      const opa = isHot ? 0.65 : 0.34;
+      const ring = new THREE.Mesh(
+        new THREE.RingGeometry(0.95, 1.12, 28),
+        new THREE.MeshBasicMaterial({
+          color: col,
+          transparent: true,
+          opacity: opa,
+          side: THREE.DoubleSide,
+          depthWrite: false,
+        }),
+      );
+      ring.rotation.x = -Math.PI / 2;
+      ring.position.set(pair.midX, 0.055, pair.midZ);
+      this.contactGroup.add(ring);
+    }
+
+    // Compute signature for heavier TubeGeometry ribbons + averted ghost arcs
+    const visibleAverted = outcomes.avertedEdges.filter(e =>
+      state.replayMode
+        ? e.t <= state.viewT + 300
+        : state.poppedAverted.has(edgeKey(e)) && e.t <= state.viewT + 1_800,
+    );
+    const sig = JSON.stringify({
+      tr: state.traceOverlay?.anchorId ?? null,
+      trN: state.traceOverlay?.ribbons.length ?? 0,
+      av: visibleAverted.map(e => edgeKey(e)),
+      q: [...state.quarantined.keys()],
+      over: state.over,
+      rep: state.replayMode,
+      bucket: Math.floor(state.viewT / 120),
+    });
+
+    if (!force && sig === this.lastSignature) return;
+    this.lastSignature = sig;
+
+    // 2. Relate Graph Trace golden/coral 3D ribbons
+    disposeGroup(this.traceGroup);
+    this.beads = [];
+    this.ribbonLabels = [];
+
+    if (state.traceOverlay) {
+      for (const r of state.traceOverlay.ribbons) {
+        this._addTraceRibbon(r, characters);
+      }
+    }
+
+    // 3. Averted ghost arcs (+ true red chain in post-mission replay mode)
+    disposeGroup(this.avertedGroup);
+    this.avertedLabels = [];
+
+    for (const e of visibleAverted) {
+      this._addAvertedArc(e, characters);
+    }
+
+    if (state.replayMode) {
+      for (const e of outcomes.activeEdges) {
+        if (e.t <= state.viewT) {
+          this._addTrueChainArc(e, characters);
+        }
+      }
+    }
+  }
+
+  private _addTraceRibbon(r: TraceRibbon, characters: CharacterLayer): void {
+    const pFrom = characters.getWorldPos(r.fromId, 1.25);
+    const pTo   = characters.getWorldPos(r.toId, 1.25);
+    if (!pFrom || !pTo) return;
+
+    const dist = pFrom.distanceTo(pTo);
+    const lift = Math.max(2.4, Math.min(5.2, dist * 0.34));
+    const curve = makeArc(pFrom, pTo, lift);
+
+    const isBack = r.kind === "backward";
+    const color = isBack ? (r.isTopSource ? 0xffd15c : 0xf4b942) : 0xff7c5c;
+    const radius = r.isTopSource ? 0.13 : 0.085;
+
+    // Outer glow tube + bright core tube
+    const tube = new THREE.Mesh(
+      new THREE.TubeGeometry(curve, 28, radius, 8, false),
+      new THREE.MeshBasicMaterial({
+        color,
+        transparent: true,
+        opacity: r.isTopSource ? 0.92 : 0.72,
+      }),
+    );
+    this.traceGroup.add(tube);
+
+    const glow = new THREE.Mesh(
+      new THREE.TubeGeometry(curve, 28, radius * 2.1, 8, false),
+      new THREE.MeshBasicMaterial({
+        color,
+        transparent: true,
+        opacity: r.isTopSource ? 0.24 : 0.14,
+        depthWrite: false,
+      }),
+    );
+    this.traceGroup.add(glow);
+
+    // Animated directional light bead travelling along curve
+    const bead = new THREE.Mesh(
+      new THREE.SphereGeometry(r.isTopSource ? 0.22 : 0.16, 10, 10),
+      new THREE.MeshBasicMaterial({ color: 0xfff8dc }),
+    );
+    this.traceGroup.add(bead);
+    this.beads.push({
+      mesh: bead,
+      curve,
+      phase: (r.fromId % 7) * 0.14,
+      speed: 0.42,
+    });
+
+    // Midpoint timestamp + duration pill
+    const mid = curve.getPoint(0.5);
+    mid.y += 0.45;
+    this.ribbonLabels.push({
+      pos: mid,
+      html: `<div class="pin pin-time ${isBack ? "pin-gold" : "pin-coral"}">${fmtShort(r.contactT)} · ${fmtDuration(r.durationS)}</div>`,
+    });
+  }
+
+  private _addAvertedArc(e: InfectedEdge, characters: CharacterLayer): void {
+    const pFrom = characters.getWorldPos(e.from, 1.35);
+    const pTo   = characters.getWorldPos(e.to, 1.35);
+    if (!pFrom || !pTo) return;
+
+    const dist = pFrom.distanceTo(pTo);
+    const lift = Math.max(2.2, Math.min(4.6, dist * 0.3));
+    const curve = makeArc(pFrom, pTo, lift);
+    const pts = curve.getPoints(32);
+
+    const geo = new THREE.BufferGeometry().setFromPoints(pts);
+    const mat = new THREE.LineDashedMaterial({
+      color: 0xff6b6b,
+      dashSize: 0.45,
+      gapSize: 0.32,
+      transparent: true,
+      opacity: 0.65,
+    });
+    const line = new THREE.Line(geo, mat);
+    line.computeLineDistances();
+    this.avertedGroup.add(line);
+
+    const peak = curve.getPoint(0.5);
+    peak.y += 0.25;
+    this.avertedLabels.push({
+      pos: peak,
+      html: `<div class="pin pin-averted"><svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor"><path d="M12 2L4 5v6c0 5.5 3.4 10.6 8 12 4.6-1.4 8-6.5 8-12V5l-8-3zm-1.2 13.5l-3.3-3.3 1.4-1.4 1.9 1.9 4.3-4.3 1.4 1.4-5.7 5.7z"/></svg>AVERTED</div>`,
+    });
+  }
+
+  private _addTrueChainArc(e: InfectedEdge, characters: CharacterLayer): void {
+    const pFrom = characters.getWorldPos(e.from, 1.15);
+    const pTo   = characters.getWorldPos(e.to, 1.15);
+    if (!pFrom || !pTo) return;
+
+    const dist = pFrom.distanceTo(pTo);
+    const curve = makeArc(pFrom, pTo, Math.max(1.8, Math.min(4.0, dist * 0.26)));
+    const tube = new THREE.Mesh(
+      new THREE.TubeGeometry(curve, 22, 0.08, 6, false),
+      new THREE.MeshBasicMaterial({ color: 0xff5a5f, transparent: true, opacity: 0.85 }),
+    );
+    this.avertedGroup.add(tube);
+  }
+
+  /** Animate travelling beads along active Relate Trace ribbons. */
+  animate(timeSec: number): void {
+    for (const b of this.beads) {
+      const u = (timeSec * b.speed + b.phase) % 1;
+      b.mesh.position.copy(b.curve.getPoint(u));
+    }
+  }
+
+  /** Project all high-signal floating HTML pins into the overlay container. */
+  renderLabels(
+    container: HTMLElement,
+    camera: THREE.Camera,
+    width: number,
+    height: number,
+    state: GameState,
+    ward: Ward,
+    characters: CharacterLayer,
+    quarantineCenter: THREE.Vector3,
+    hoveredId: number | null,
+  ): void {
+    const htmls: string[] = [];
+
+    const project = (wp: THREE.Vector3) => {
+      const p = wp.clone().project(camera);
+      return {
+        x: Math.round((p.x * 0.5 + 0.5) * width),
+        y: Math.round((-p.y * 0.5 + 0.5) * height),
+        behind: p.z > 1,
+      };
+    };
+
+    // 1. Quarantine padlock badge when occupied
+    const activeQ = [...state.quarantined.values()].filter(t => t <= state.viewT).length;
+    if (activeQ > 0) {
+      const p = project(quarantineCenter.clone().add(new THREE.Vector3(0, 3.65, 0)));
+      if (!p.behind) {
+        htmls.push(
+          `<div class="scene-pin" style="left:${p.x}px;top:${p.y}px"><div class="pin pin-lock"><svg width="11" height="11" viewBox="0 0 24 24" fill="currentColor"><path d="M18 10h-1V7a5 5 0 00-10 0v3H6a2 2 0 00-2 2v8a2 2 0 002 2h12a2 2 0 002-2v-8a2 2 0 00-2-2zm-8-3a3 3 0 016 0v3h-6V7z"/></svg>ISOLATION (${activeQ})</div></div>`,
+        );
+      }
+    }
+
+    // 2. Trace ribbon timestamp labels
+    for (const rl of this.ribbonLabels) {
+      const p = project(rl.pos);
+      if (!p.behind) {
+        htmls.push(`<div class="scene-pin" style="left:${p.x}px;top:${p.y}px">${rl.html}</div>`);
+      }
+    }
+
+    // 3. Averted shields (cap visible to keep screen crisp)
+    const shownAverted = this.avertedLabels.slice(-8);
+    for (const al of shownAverted) {
+      const p = project(al.pos);
+      if (!p.behind) {
+        htmls.push(`<div class="scene-pin" style="left:${p.x}px;top:${p.y}px">${al.html}</div>`);
+      }
+    }
+
+    // 4. High-signal person badges (POSITIVE, INCUBATING, LIKELY SOURCE)
+    const labeledIds = new Set<number>();
+    const topSrcId = state.traceOverlay?.topSourceId ?? null;
+
+    if (topSrcId !== null) {
+      const wp = characters.getWorldPos(topSrcId, 2.05);
+      if (wp) {
+        const p = project(wp);
+        if (!p.behind) {
+          const cases = state.traceOverlay!.topSourceCases;
+          const person = ward.byId.get(topSrcId)!;
+          htmls.push(
+            `<div class="scene-pin scene-pin-clickable" data-person-id="${topSrcId}" style="left:${p.x}px;top:${p.y}px">` +
+            `<div class="pin pin-source"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="4"/><circle cx="12" cy="12" r="1" fill="currentColor"/></svg>LIKELY SOURCE · ${ROLE_LABEL[person.role]} #${topSrcId} (${cases} case${cases > 1 ? "s" : ""})</div>` +
+            `</div>`,
+          );
+          labeledIds.add(topSrcId);
+        }
+      }
+    }
+
+    for (const [id] of state.detected) {
+      if (labeledIds.has(id)) continue;
+      const wp = characters.getWorldPos(id, 1.95);
+      if (!wp) continue;
+      const p = project(wp);
+      if (!p.behind) {
+        const person = ward.byId.get(id)!;
+        htmls.push(
+          `<div class="scene-pin scene-pin-clickable" data-person-id="${id}" style="left:${p.x}px;top:${p.y}px">` +
+          `<div class="pin pin-positive">POSITIVE · ${ROLE_LABEL[person.role]} #${id}</div>` +
+          `</div>`,
+        );
+        labeledIds.add(id);
+      }
+    }
+
+    for (const [id, rec] of state.swabbed) {
+      if (labeledIds.has(id)) continue;
+      const wp = characters.getWorldPos(id, 1.9);
+      if (!wp) continue;
+      const p = project(wp);
+      if (!p.behind) {
+        const cls =
+          rec.status === "clean"      ? "pin-clean" :
+          rec.status === "incubating" ? "pin-incubating" :
+                                        "pin-positive";
+        const tag =
+          rec.status === "clean"      ? "CLEAN" :
+          rec.status === "incubating" ? "INCUBATING" :
+                                        "CONTAGIOUS";
+        htmls.push(
+          `<div class="scene-pin scene-pin-clickable" data-person-id="${id}" style="left:${p.x}px;top:${p.y}px">` +
+          `<div class="pin ${cls}">${tag} · #${id}</div>` +
+          `</div>`,
+        );
+        labeledIds.add(id);
+      }
+    }
+
+    // 5. Hovered character tooltip (offset higher if already labeled so pills never collide)
+    if (hoveredId !== null) {
+      const yOff = labeledIds.has(hoveredId) ? 2.85 : 2.15;
+      const wp = characters.getWorldPos(hoveredId, yOff);
+      if (wp) {
+        const p = project(wp);
+        if (!p.behind) {
+          const person = ward.byId.get(hoveredId)!;
+          const actionHint =
+            state.activeTool === "swab"       ? " · Click to Swab" :
+            state.activeTool === "quarantine" ? " · Click to Quarantine" :
+            state.activeTool === "trace"      ? " · Click to Relate Trace" :
+                                                "";
+          if (!labeledIds.has(hoveredId) || actionHint) {
+            htmls.push(
+              `<div class="scene-pin scene-pin-hover" style="left:${p.x}px;top:${p.y}px">` +
+              `<div class="pin pin-hover">${ROLE_LABEL[person.role]} #${hoveredId}${actionHint}</div>` +
+              `</div>`,
+            );
+          }
+        }
+      }
+    }
+
+    const nextHtml = htmls.join("");
+    if (nextHtml !== this.lastPinsHtml) {
+      this.lastPinsHtml = nextHtml;
+      container.innerHTML = nextHtml;
+    }
+  }
+
+  dispose(): void {
+    disposeGroup(this.contactGroup);
+    disposeGroup(this.traceGroup);
+    disposeGroup(this.avertedGroup);
+  }
+}

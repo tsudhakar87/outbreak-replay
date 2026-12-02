@@ -2,15 +2,21 @@
  * Relate WASM worker — all database work happens here.
  *
  * Every handler returns { rows, cypher, params, elapsed_ms } so the main
- * thread can display the exact query that produced each result ("Show Cypher").
- *
- * OPFS (durable storage) requires a dedicated worker — this file is that worker.
+ * thread can display the exact query that produced each result in the
+ * collapsible Relate Cypher drawer.
  */
 import init, { RelateDb } from "@relate/relate-wasm";
 import wasmUrl from "@relate/relate-wasm/relate_bg.wasm?url";
 import type { WardJson } from "./types.js";
 
 let db: RelateDb | null = null;
+
+function dedent(q: string): string {
+  const lines = q.replace(/^\n+|\n+$/g, "").split("\n");
+  const indents = lines.filter(l => l.trim()).map(l => l.match(/^ */)![0].length);
+  const minIndent = indents.length ? Math.min(...indents) : 0;
+  return lines.map(l => l.slice(minIndent)).join("\n");
+}
 
 function cypher(query: string, params: Record<string, unknown> = {}) {
   if (!db) throw new Error("DB not ready");
@@ -20,7 +26,7 @@ function cypher(query: string, params: Record<string, unknown> = {}) {
   if (result.error) throw new Error(result.error);
   return {
     rows:       result.rows ?? [],
-    cypher:     query.trim(),
+    cypher:     dedent(query),
     params,
     elapsed_ms: performance.now() - t0,
   };
@@ -34,12 +40,10 @@ async function loadWard(json: WardJson) {
 
   const BATCH = 500;
 
-  // People
   for (let i = 0; i < json.people.length; i += BATCH)
     cypher("UNWIND $rows AS r CREATE (:Person {id: r.id, role: r.role})",
       { rows: json.people.slice(i, i + BATCH) });
 
-  // Contacts
   for (let i = 0; i < json.contacts.length; i += BATCH)
     cypher(
       `UNWIND $rows AS r
@@ -49,12 +53,10 @@ async function loadWard(json: WardJson) {
           .map(c => ({ a: c.a, b: c.b, start: c.start, end: c.end, dur: c.duration_s, day: c.day })) }
     );
 
-  // Outbreaks
   if (json.outbreaks.length)
     cypher("UNWIND $rows AS r CREATE (:Outbreak {id: r.id, origin: r.origin, t0: r.t0, infected_count: r.n, beta: r.beta, seed: r.seed})",
       { rows: json.outbreaks.map(o => ({ ...o, n: o.infected_count })) });
 
-  // INFECTED edges
   if (json.infected.length)
     for (let i = 0; i < json.infected.length; i += BATCH)
       cypher(
@@ -65,7 +67,6 @@ async function loadWard(json: WardJson) {
             .map(e => ({ a: e.from, b: e.to, ob: e.outbreak, t: e.t, vs: e.via_start, ve: e.via_end })) }
       );
 
-  // Verify
   const counts = cypher(
     "MATCH (p:Person) RETURN count(p) AS people, count{()-[:CONTACT]->()} AS contacts, count{()-[:INFECTED]->()} AS infected"
   );
@@ -91,7 +92,43 @@ const QUERIES = {
            src.id      AS infected_by,
            i.t         AS infected_at,
            i.via_start AS via_start,
-           i.via_end   AS via_end`,
+           i.via_end   AS via_end
+    UNION
+    MATCH (o:Outbreak {id: $outbreakId})
+    WHERE o.origin = $personId
+    RETURN o.origin AS person_id,
+           -1       AS infected_by,
+           o.t0     AS infected_at,
+           o.t0     AS via_start,
+           o.t0     AS via_end`,
+
+  backwardTrace: `
+    UNWIND $cases AS k
+    MATCH (src:Person)-[c:CONTACT]-(caseNode:Person {id: k.id})
+    WHERE c.start <= k.t AND c.end >= $windowStart
+      AND NOT src.id IN $excluded
+    WITH src, k.id AS case_id,
+         max(c.start) AS latest_contact,
+         sum(c.duration_s) AS contact_s
+    RETURN src.id                  AS person_id,
+           src.role                AS role,
+           count(DISTINCT case_id) AS cases_reached,
+           max(latest_contact)     AS latest_contact,
+           sum(contact_s)          AS total_contact_s
+    ORDER BY cases_reached DESC, latest_contact DESC, total_contact_s DESC
+    LIMIT 4`,
+
+  forwardExposure: `
+    MATCH (src:Person {id: $personId})-[c:CONTACT]-(exposed:Person)
+    WHERE c.end >= $since AND c.start <= $until
+      AND NOT exposed.id IN $excluded
+    RETURN exposed.id        AS person_id,
+           exposed.role      AS role,
+           min(c.start)      AS first_exposure,
+           max(c.end)        AS last_exposure,
+           sum(c.duration_s) AS total_contact_s
+    ORDER BY total_contact_s DESC, first_exposure ASC
+    LIMIT 5`,
 
   contagiousAt: `
     MATCH (src:Person)-[i:INFECTED {outbreak: $outbreakId}]->(p:Person)
@@ -162,11 +199,30 @@ self.addEventListener("message", async (e) => {
     } else if (cmd === "scan") {
       const { personId, outbreakId } = payload as { personId: number; outbreakId: string };
       result = cypher(QUERIES.scan, { personId, outbreakId });
+    } else if (cmd === "backward-trace") {
+      const { cases, windowStart, excluded } = payload as {
+        cases: { id: number; t: number }[];
+        windowStart: number;
+        excluded: number[];
+      };
+      result = cypher(QUERIES.backwardTrace, { cases, windowStart, excluded });
+    } else if (cmd === "forward-exposure") {
+      const { personId, since, until, excluded } = payload as {
+        personId: number;
+        since: number;
+        until: number;
+        excluded: number[];
+      };
+      result = cypher(QUERIES.forwardExposure, { personId, since, until, excluded });
     } else if (cmd === "contagious-at") {
       const { outbreakId, t } = payload as { outbreakId: string; t: number };
       result = cypher(QUERIES.contagiousAt, { outbreakId, t });
     } else if (cmd === "could-spread") {
-      const { outbreakId, windowStart, windowEnd } = payload as { outbreakId: string; windowStart: number; windowEnd: number };
+      const { outbreakId, windowStart, windowEnd } = payload as {
+        outbreakId: string;
+        windowStart: number;
+        windowEnd: number;
+      };
       result = cypher(QUERIES.couldSpread, { outbreakId, windowStart, windowEnd });
     } else if (cmd === "ask-graph") {
       const { frontier, windowEnd } = payload as { frontier: { id: number; t: number }[]; windowEnd: number };
@@ -187,7 +243,6 @@ self.addEventListener("message", async (e) => {
   }
 });
 
-// Initialise WASM on worker startup
 init(wasmUrl)
   .then(() => self.postMessage({ type: "ready" }))
   .catch(err => self.postMessage({ type: "error", error: String(err) }));
