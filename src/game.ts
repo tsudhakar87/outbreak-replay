@@ -12,7 +12,7 @@ import { ROLE_LABEL } from "./fmt.js";
 
 export const LATENT_S = 36_000;    // 10 h incubation before contagious
 export const TOTAL_S  = 347_640;   // dataset window (last timestamp)
-export const DEFAULT_WIN_S = 21_600; // 6 h chronometer window
+export const DEFAULT_WIN_S = 86_400; // 1-day chronometer window
 export const BUDGET = { obs: 8, scans: 10, hints: 2 };
 export const RANKS = [
   { min: 0.85, label: "Disease Detective" },
@@ -33,7 +33,7 @@ export function initialState(outbreak: Outbreak): GameState {
     strings: [],
     ghosts: new Set(),
     hint: new Set(),
-    cursor: TOTAL_S,          // start showing all days
+    cursor: outbreak.t0 + LATENT_S + DEFAULT_WIN_S / 2,  // center on when spreading begins
     winSecs: DEFAULT_WIN_S,
     over: false,
     log: [],

@@ -102,7 +102,7 @@ export class DB {
   }
 
   graphReconstruct(frontier: { id: number; t: number }[], infected: number[]) {
-    return this.call<{ id: number; arrival: number; via_start: number }>(
+    return this.call<{ id: number; from_id: number; arrival: number; via_start: number }>(
       "graph-reconstruct", { frontier, infected }
     );
   }

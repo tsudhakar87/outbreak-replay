@@ -134,10 +134,9 @@ const QUERIES = {
     UNWIND $frontier AS f
     MATCH (a:Person {id: f.id})-[c:CONTACT]-(b:Person)
     WHERE b.id IN $infected AND c.start >= f.t + 36000
-    WITH b, c ORDER BY c.start
-    RETURN b.id                   AS id,
-           head(collect(c.start)) AS arrival,
-           head(collect(c.start)) AS via_start`,
+    WITH f.id AS from_id, b, min(c.start) AS earliest
+    RETURN b.id AS id, from_id, earliest AS arrival, earliest AS via_start
+    ORDER BY arrival`,
 
   trueChain: `
     MATCH (a:Person)-[i:INFECTED {outbreak: $outbreakId}]->(b:Person)
