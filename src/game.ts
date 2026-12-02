@@ -23,6 +23,7 @@ import type {
   Ward,
 } from "./types.js";
 import { ROLE_LABEL, fmtShort, fmtTime } from "./fmt.js";
+import { TUTORIAL_OUTBREAK_ID, TUT_FIRST_PAT } from "./tutorial.js";
 
 // ─── Constants ────────────────────────────────────────────────────────────────
 
@@ -167,6 +168,23 @@ const MISSION_COPY: Record<string, { title: string; subtitle: string; difficulty
 };
 
 export function buildMissionMeta(outbreak: Outbreak, ward: Ward): MissionMeta {
+  if (outbreak.id === TUTORIAL_OUTBREAK_ID) {
+    const firstAlertT = 19 * 3_600 + 15 * 60; // D1 19:15
+    return {
+      id: TUTORIAL_OUTBREAK_ID,
+      title: "Tutorial · Training Ward",
+      subtitle: "7-person synthetic shift — learn Trace, Swab, and Quarantine in 60 seconds.",
+      difficulty: "Intro",
+      startT: firstAlertT,
+      minViewT: 8 * 3_600,
+      endT: 20 * 3_600 + 25 * 60,
+      firstAlertPerson: TUT_FIRST_PAT,
+      firstAlertT,
+      detectDelay: 43_200,
+      budgets: { swabs: 4, quarantines: 2, traces: 3 },
+    };
+  }
+
   const obEdges = [...(ward.truth.get(outbreak.id)?.values() ?? [])].sort((a, b) => a.t - b.t);
   const firstEdge = obEdges[0];
   const lastEdge  = obEdges[obEdges.length - 1];
@@ -221,7 +239,7 @@ export function buildMissionMeta(outbreak: Outbreak, ward: Ward): MissionMeta {
 
 export function buildMissionCatalogue(ward: Ward): MissionMeta[] {
   return ward.outbreaks
-    .filter(ob => !ob.id.startsWith("custom-"))
+    .filter(ob => !ob.id.startsWith("custom-") && ob.id !== TUTORIAL_OUTBREAK_ID)
     .map(ob => buildMissionMeta(ob, ward));
 }
 
@@ -232,26 +250,43 @@ let invCounter = 1;
 export function initialState(outbreak: Outbreak, ward: Ward): GameState {
   const mission = buildMissionMeta(outbreak, ward);
   const investigationId = `inv-${outbreak.id}-${invCounter++}`;
+  const isTut = outbreak.id === TUTORIAL_OUTBREAK_ID;
+  const detected = new Map<number, number>();
+  const alerts: AlertEvent[] = [];
+
+  if (isTut) {
+    detected.set(mission.firstAlertPerson, mission.firstAlertT);
+    alerts.push({
+      id: `pos-${mission.firstAlertPerson}-${mission.firstAlertT}`,
+      t: mission.firstAlertT,
+      personId: mission.firstAlertPerson,
+      kind: "positive",
+      message: `Patient #${mission.firstAlertPerson} tested POSITIVE (${fmtShort(mission.firstAlertT)})`,
+    });
+  }
+
   return {
     outbreak,
     mission,
     investigationId,
     liveT: mission.startT,
     viewT: mission.startT,
-    paused: false,
-    speed: SPEEDS[0].secsPerRealSec,
+    paused: isTut,
+    speed: isTut ? SPEEDS[1].secsPerRealSec : SPEEDS[0].secsPerRealSec,
     activeTool: null,
     budget: { ...mission.budgets },
-    detected: new Map(),
+    detected,
     swabbed: new Map(),
     quarantined: new Map(),
     traceOverlay: null,
     queryHighlights: new Set(),
     poppedAverted: new Set(),
-    alerts: [],
+    alerts,
     banner: {
-      text: "Monitoring live ward shift… awaiting lab alerts.",
-      tone: "info",
+      text: isTut
+        ? "Step 1/4: Click Relate Graph Trace [3], then click POSITIVE Patient #9003 to trace backward."
+        : "Monitoring live ward shift… awaiting lab alerts.",
+      tone: isTut ? "alert" : "info",
     },
     over: false,
     replayMode: false,
@@ -712,7 +747,8 @@ export function evaluateBenchmark(state: GameState, ward: Ward): PolicyBenchmark
     : 0;
 
   let rank: PolicyBenchmark["rank"] = "Uncontained";
-  if (percentAverted >= 75 && unnecessaryQuarantines === 0) rank = "Gold";
+  const isTutGold = state.outbreak.id === TUTORIAL_OUTBREAK_ID && yourAverted >= 3 && unnecessaryQuarantines === 0;
+  if (isTutGold || (percentAverted >= 75 && unnecessaryQuarantines === 0)) rank = "Gold";
   else if (percentAverted >= 65) rank = "Silver";
   else if (percentAverted >= 35) rank = "Bronze";
 

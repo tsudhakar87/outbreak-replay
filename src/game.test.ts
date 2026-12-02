@@ -172,4 +172,52 @@ describe("Live Shift Commander Engine (all 5 real missions + multi-hop + sandbox
       expect(base.cases).toBeLessThanOrEqual(full.infectedAt.size);
     }
   });
+
+  it("walks cleanly through all 4 steps of the 7-person Training Ward tutorial to Gold", async () => {
+    const { buildTutorialWardJson, getTutorialStep, TUT_HUB_NURSE, TUT_FIRST_PAT, TUT_ORIGIN_DOC } =
+      await import("./tutorial.js");
+    const tutWard = buildWard(buildTutorialWardJson());
+    expect(tutWard.people.length).toBe(7);
+
+    let s = initialState(tutWard.outbreaks[0], tutWard);
+    expect(s.paused).toBe(true);
+    expect(s.detected.has(TUT_FIRST_PAT)).toBe(true);
+    expect(getTutorialStep(s)?.step).toBe(1);
+
+    // Step 1: 2-hop Relate Trace
+    s = applyTraceRibbons(
+      s,
+      tutWard,
+      TUT_FIRST_PAT,
+      [
+        { kind: "backward", hop: 1, fromId: TUT_HUB_NURSE, toId: TUT_FIRST_PAT, contactT: 19 * 3600, durationS: 420, casesReached: 1, isTopSource: true },
+        { kind: "backward", hop: 2, fromId: TUT_ORIGIN_DOC, toId: TUT_HUB_NURSE, contactT: 8 * 3600 + 1800, durationS: 360, casesReached: 1 },
+      ],
+      dummyCypher,
+    );
+    expect(getTutorialStep(s)?.step).toBe(2);
+
+    // Step 2: Rapid Swab on Nurse #9002
+    s = applySwab(s, tutWard, TUT_HUB_NURSE, 8 * 3600 + 1800, dummyCypher);
+    expect(s.swabbed.get(TUT_HUB_NURSE)?.status).toBe("contagious");
+    expect(getTutorialStep(s)?.step).toBe(3);
+
+    // Step 3: Quarantine Nurse #9002
+    s = applyQuarantine(s, tutWard, TUT_HUB_NURSE);
+    expect(getTutorialStep(s)?.step).toBe(4);
+
+    // Step 4: Resume to end — all 3 remaining transmissions averted -> Gold!
+    s = { ...s, paused: false };
+    let guard = 0;
+    while (!s.over && guard++ < 20) {
+      const nt = nextEventTime(s, tutWard);
+      s = advanceClock(s, tutWard, Math.max(60, nt - s.liveT + 1));
+    }
+    expect(s.over).toBe(true);
+    const bench = evaluateBenchmark(s, tutWard);
+    expect(bench.yourAverted).toBe(3);
+    expect(bench.yourCases).toBe(3);
+    expect(bench.directOnlyCases).toBe(6);
+    expect(bench.rank).toBe("Gold");
+  });
 });

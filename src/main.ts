@@ -19,6 +19,7 @@ import {
   type CypherPresetId,
 } from "./ui.js";
 import { sfx } from "./audio.js";
+import { buildTutorialWardJson, TUTORIAL_OUTBREAK_ID } from "./tutorial.js";
 import {
   advanceClock,
   applyQuarantine,
@@ -57,8 +58,12 @@ function logLine(msg: string) {
 }
 
 interface AppCtx {
+  realWardJson: WardJson;
+  realWard: Ward;
   ward: Ward;
+  wardMode: "real" | "tutorial";
   db: DB;
+  sceneMount: HTMLElement;
   scene: WardScene;
   hud: GameHUD;
   catalogue: MissionMeta[];
@@ -72,6 +77,39 @@ const SANDBOX_DAY_T = [43_200, 129_600, 216_000];
 const SANDBOX_PREVIEW_T = [54_000, 148_000, 232_000];
 
 let app: AppCtx | null = null;
+
+function bindSceneCallbacks(ctx: AppCtx) {
+  ctx.scene.onPersonClick = (id: number) => {
+    if (ctx.sandbox.active) {
+      void launchCustomSandbox(id);
+      return;
+    }
+    if (!ctx.state) return;
+    if (ctx.state.activeTool && !ctx.state.over) {
+      void executeTool(id, ctx.state.activeTool);
+      ctx.hud.setSelectedPerson(id, ctx.state, ctx.ward);
+    } else {
+      sfx.playCard();
+      ctx.hud.setSelectedPerson(id, ctx.state, ctx.ward);
+    }
+  };
+  ctx.scene.onBackgroundClick = () => {
+    if (!ctx.state) return;
+    ctx.hud.setSelectedPerson(null, ctx.state, ctx.ward);
+  };
+}
+
+async function switchWardMode(mode: "real" | "tutorial") {
+  if (!app || app.wardMode === mode) return;
+  const json = mode === "tutorial" ? buildTutorialWardJson() : app.realWardJson;
+  const ward = mode === "tutorial" ? buildWard(json) : app.realWard;
+  await app.db.loadWard(json);
+  app.scene.dispose();
+  app.ward = ward;
+  app.wardMode = mode;
+  app.scene = new WardScene(app.sceneMount, ward);
+  bindSceneCallbacks(app);
+}
 
 async function boot() {
   setStatus("Initialising Relate WASM worker…");
@@ -104,8 +142,12 @@ async function boot() {
   const hud   = new GameHUD(hudEl, debriefEl);
 
   app = {
+    realWardJson: json,
+    realWard: ward,
     ward,
+    wardMode: "real",
     db,
+    sceneMount,
     scene,
     hud,
     catalogue,
@@ -116,24 +158,39 @@ async function boot() {
   };
 
   wireEvents(app);
-  openMissionSelect();
+  void openMissionSelect();
   requestAnimationFrame(gameLoop);
 }
 
-function openMissionSelect() {
+async function openMissionSelect() {
   if (!app) return;
   app.state = null;
   app.sandbox.active = false;
   document.getElementById("sandbox-bar")!.classList.remove("open");
   app.hud.setVisible(false);
+  if (app.wardMode !== "real") {
+    await switchWardMode("real");
+  }
   app.scene.setSandboxPicking(false);
   app.scene.sync(null);
   const msEl = document.getElementById("mission-select")!;
   renderMissionSelect(msEl, app.catalogue, app.ward, {
+    onStartTutorial: () => { sfx.playCard(); void startTutorial(); },
     onPick: id => { sfx.playCard(); void startMission(id); },
     onOpenEvidence: () => { sfx.playCard(); void openEvidenceLab(); },
     onOpenSandbox: () => { sfx.playCard(); openSandboxMode(); },
   });
+}
+
+async function startTutorial() {
+  if (!app || app.busy) return;
+  app.busy = true;
+  try {
+    await switchWardMode("tutorial");
+    await startMission(TUTORIAL_OUTBREAK_ID);
+  } finally {
+    if (app) app.busy = false;
+  }
 }
 
 function openSandboxMode() {
@@ -561,27 +618,8 @@ function downloadCsv(state: GameState, ward: Ward) {
 // ─── Event Wiring & Hotkeys ───────────────────────────────────────────────────
 
 function wireEvents(ctx: AppCtx) {
-  const { scene, hud } = ctx;
-
-  scene.onPersonClick = (id: number) => {
-    if (ctx.sandbox.active) {
-      void launchCustomSandbox(id);
-      return;
-    }
-    if (!ctx.state) return;
-    if (ctx.state.activeTool && !ctx.state.over) {
-      void executeTool(id, ctx.state.activeTool);
-      hud.setSelectedPerson(id, ctx.state, ctx.ward);
-    } else {
-      sfx.playCard();
-      hud.setSelectedPerson(id, ctx.state, ctx.ward);
-    }
-  };
-
-  scene.onBackgroundClick = () => {
-    if (!ctx.state) return;
-    hud.setSelectedPerson(null, ctx.state, ctx.ward);
-  };
+  const { hud } = ctx;
+  bindSceneCallbacks(ctx);
 
   hud.onTogglePlay = () => {
     if (!ctx.state) return;
@@ -638,9 +676,9 @@ function wireEvents(ctx: AppCtx) {
     void executeTool(personId, tool);
   };
 
-  hud.onResetCam = () => scene.resetCamera();
+  hud.onResetCam = () => ctx.scene.resetCamera();
   hud.onToggleMute = () => sfx.toggleMute();
-  hud.onOpenMissions = () => openMissionSelect();
+  hud.onOpenMissions = () => void openMissionSelect();
   hud.onOpenEvidence = () => void openEvidenceLab();
 
   hud.onExportCsv = () => {
@@ -695,6 +733,20 @@ function wireEvents(ctx: AppCtx) {
 
   hud.onNextMission = () => {
     if (!ctx.state) return;
+    if (ctx.wardMode === "tutorial") {
+      if (ctx.busy) return;
+      ctx.busy = true;
+      hud.setLoadingTicker("Loading 75-person Lyon ward…");
+      void (async () => {
+        try {
+          await switchWardMode("real");
+          await startMission(ctx.catalogue[0].id);
+        } finally {
+          ctx.busy = false;
+        }
+      })();
+      return;
+    }
     const idx = ctx.catalogue.findIndex(m => m.id === ctx.state!.outbreak.id);
     const next = ctx.catalogue[(idx + 1) % ctx.catalogue.length];
     void startMission(next.id);

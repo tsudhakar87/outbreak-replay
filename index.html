@@ -348,7 +348,7 @@
       background: var(--surface-deep); border: 1.5px solid var(--border); border-bottom: none;
       border-radius: 10px 10px 0 0;
       padding: 5px 14px 4px; font-size: 11.5px; font-weight: 600;
-      max-width: 460px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+      max-width: min(640px, calc(100vw - 48px)); white-space: normal; text-align: center; line-height: 1.3;
       display: flex; align-items: center; gap: 7px;
     }
     .dock-ticker .tk-dot { width: 7px; height: 7px; border-radius: 50%; flex-shrink: 0; }
@@ -563,6 +563,29 @@
     .ms-steps-inline .step-num { color: var(--gold); font-weight: 700; }
     .ms-steps-inline .step-arr { color: var(--border-hi); }
 
+    .tut-cta-btn {
+      width: 100%; text-align: left;
+      background: linear-gradient(135deg, #1b3831 0%, #1a2d44 100%);
+      border: 1.5px solid #46cf8e; border-radius: 11px;
+      padding: 11px 13px; color: var(--cream); cursor: pointer;
+      display: flex; align-items: center; justify-content: space-between; gap: 10px;
+      box-shadow: 0 3px 0 #133828; transition: transform 0.12s, border-color 0.12s;
+    }
+    .tut-cta-btn:hover { transform: translateX(3px); border-color: #82f0bc; }
+    .tut-start-pill {
+      font-family: var(--font-mono); font-size: 9px; font-weight: 700;
+      letter-spacing: 0.06em; text-transform: uppercase;
+      padding: 2px 6px; border-radius: 4px;
+      background: var(--mint); color: #0a2417;
+    }
+    .tut-pulse {
+      animation: tutPulse 1.4s ease-in-out infinite !important;
+    }
+    @keyframes tutPulse {
+      0%, 100% { box-shadow: 0 0 0 2px rgba(245, 196, 81, 0.85), 0 0 18px rgba(245, 196, 81, 0.45); }
+      50% { box-shadow: 0 0 0 5px rgba(245, 196, 81, 0.35), 0 0 28px rgba(245, 196, 81, 0.7); }
+    }
+
     .ms-grid { display: flex; flex-direction: column; gap: 7px; }
     .mission-btn {
       width: 100%; text-align: left;
@@ -663,7 +686,7 @@
       width: 78px; height: 6px; border-radius: 3px; background: var(--surface-deep);
       overflow: hidden; display: inline-block; vertical-align: middle; margin-left: 8px;
     }
-    .mini-gauge-fill { height: 100%; border-radius: 3px; }
+    .mini-gauge-fill { display: block; height: 100%; border-radius: 3px; }
     .fill-base   { background: var(--coral); }
     .fill-direct { background: var(--amber); }
     .fill-yours  { background: var(--mint); }

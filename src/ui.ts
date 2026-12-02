@@ -12,6 +12,7 @@ import type {
 } from "./types.js";
 import { computeTimelineOutcomes, evaluateBenchmark, nextEventTime, SPEEDS } from "./game.js";
 import { fmtShort, fmtTime, ROLE_LABEL } from "./fmt.js";
+import { getTutorialStep, TUTORIAL_OUTBREAK_ID } from "./tutorial.js";
 
 // ─── Uniform Monochrome SVG Icon Set (zero OS emojis!) ────────────────────────
 
@@ -396,6 +397,12 @@ ORDER BY total_s DESC LIMIT 6</textarea>
     this.cypherEditor.value = query;
   }
 
+  setLoadingTicker(msg: string): void {
+    this.tickerEl.style.display = "flex";
+    this.tickerEl.className = "dock-ticker tone-info";
+    this.tickerTextEl.textContent = msg;
+  }
+
   render(state: GameState, ward: Ward): void {
     const { mission } = state;
 
@@ -446,7 +453,12 @@ ORDER BY total_s DESC LIMIT 6</textarea>
       `<div class="toast ${a.kind}">${escapeHtml(a.message)}</div>`
     ).join("");
 
-    if (state.banner) {
+    const tutStep = getTutorialStep(state);
+    if (tutStep) {
+      this.tickerEl.style.display = "flex";
+      this.tickerEl.className = `dock-ticker tone-${tutStep.step === 1 ? "alert" : "info"}`;
+      this.tickerTextEl.textContent = tutStep.text;
+    } else if (state.banner) {
       this.tickerEl.style.display = "flex";
       this.tickerEl.className = `dock-ticker tone-${state.banner.tone}`;
       this.tickerTextEl.textContent = state.banner.text;
@@ -465,6 +477,11 @@ ORDER BY total_s DESC LIMIT 6</textarea>
     this.cardSwab.classList.toggle("active", state.activeTool === "swab");
     this.cardQuar.classList.toggle("active", state.activeTool === "quarantine");
     this.cardTrace.classList.toggle("active", state.activeTool === "trace");
+
+    this.cardTrace.classList.toggle("tut-pulse", tutStep?.highlightId === "card-trace" && state.activeTool !== "trace");
+    this.cardSwab.classList.toggle("tut-pulse",  tutStep?.highlightId === "card-swab"  && state.activeTool !== "swab");
+    this.cardQuar.classList.toggle("tut-pulse",  tutStep?.highlightId === "card-quar"  && state.activeTool !== "quarantine");
+    this.playBtn.classList.toggle("tut-pulse",   tutStep?.highlightId === "btn-play"   && state.paused);
 
     if (state.lastCypher) {
       const c = state.lastCypher;
@@ -570,8 +587,10 @@ ORDER BY total_s DESC LIMIT 6</textarea>
     const pctDirect = Math.round((b.directOnlyCases / maxCases) * 100);
     const pctYours  = Math.round((b.yourCases / maxCases) * 100);
 
-    const summaryNote =
-      b.rank === "Gold"
+    const isTut = state.outbreak.id === TUTORIAL_OUTBREAK_ID;
+    const summaryNote = isTut
+      ? `You've mastered the loop: 2-hop Relate Trace, Rapid Swab, and Quarantine. Ready for the real 75-person Lyon hospital ward!`
+      : b.rank === "Gold"
         ? `Severed the transmission hub early with zero unnecessary isolations, preventing ${b.yourAverted} of ${b.baselineSecondary} secondary cases.`
         : b.yourAverted > 0
           ? `Prevented ${b.yourAverted} of ${b.baselineSecondary} secondary infections. Trace 2-hop upstream chains earlier to reach Gold.`
@@ -582,14 +601,14 @@ ORDER BY total_s DESC LIMIT 6</textarea>
         <div class="dossier-head">
           <div class="dossier-title-wrap">
             <span class="dossier-kicker">${escapeHtml(state.mission.title)} · Debrief</span>
-            <div class="dossier-title">Timeline Comparison</div>
+            <div class="dossier-title">${isTut ? "Training Complete" : "Timeline Comparison"}</div>
           </div>
           <span class="rank-badge rank-${b.rank}">${b.rank}</span>
         </div>
 
         <div class="dossier-body">
           <div class="headline-stat">
-            <div class="headline-num">-${b.percentAverted}%</div>
+            <div class="headline-num">${isTut ? `${b.yourAverted}/3` : `-${b.percentAverted}%`}</div>
             <div class="headline-copy">
               <strong>${b.yourAverted} secondary infection${b.yourAverted === 1 ? "" : "s"} averted</strong>
               <span> · ${summaryNote}${b.unnecessaryQuarantines > 0 ? ` (${b.unnecessaryQuarantines} clean isolated.)` : ""}</span>
@@ -627,22 +646,23 @@ ORDER BY total_s DESC LIMIT 6</textarea>
             </tbody>
           </table>
 
+          ${isTut ? "" : `
           <div class="debrief-btns">
             <button class="dbtn" id="db-csv">${ICO.csv}Export CSV</button>
             <button class="dbtn" id="db-evidence">${ICO.chart}Evidence Lab (50 Runs)</button>
-          </div>
+          </div>`}
           <div class="debrief-btns">
             <button class="dbtn" id="db-replay">Explore Replay</button>
-            <button class="dbtn" id="db-retry">Retry Case</button>
-            <button class="dbtn dbtn-primary" id="db-next">Next Case</button>
+            <button class="dbtn" id="db-retry">Retry</button>
+            <button class="dbtn dbtn-primary" id="db-next">${isTut ? "Play Real Ward (Case 01)" : "Next Case"}</button>
           </div>
         </div>
       </div>
     `;
 
     this.debriefEl.classList.add("open");
-    this.debriefEl.querySelector("#db-csv")!.addEventListener("click", () => this.onExportCsv?.());
-    this.debriefEl.querySelector("#db-evidence")!.addEventListener("click", () => this.onOpenEvidence?.());
+    this.debriefEl.querySelector("#db-csv")?.addEventListener("click", () => this.onExportCsv?.());
+    this.debriefEl.querySelector("#db-evidence")?.addEventListener("click", () => this.onOpenEvidence?.());
     this.debriefEl.querySelector("#db-replay")!.addEventListener("click", () => {
       this.debriefEl.classList.remove("open");
       this.onExploreReplay?.();
@@ -665,6 +685,7 @@ export function renderMissionSelect(
   catalogue: MissionMeta[],
   ward: Ward,
   handlers: {
+    onStartTutorial: () => void;
     onPick: (outbreakId: string) => void;
     onOpenEvidence: () => void;
     onOpenSandbox: () => void;
@@ -681,13 +702,18 @@ export function renderMissionSelect(
         </div>
       </div>
 
-      <div class="ms-steps-inline">
-        <span><span class="step-num">1</span> Trace 2-Hop</span>
-        <span class="step-arr">/</span>
-        <span><span class="step-num">2</span> Rapid Swab</span>
-        <span class="step-arr">/</span>
-        <span><span class="step-num">3</span> Quarantine Hub</span>
-      </div>
+      <button class="tut-cta-btn" id="ms-tut-btn">
+        <div class="mb-left">
+          <div class="mb-title">
+            <span>Training Ward · Interactive Tutorial</span>
+            <span class="tut-start-pill">Start Here</span>
+          </div>
+          <div class="mb-sub">7-person synthetic shift — learn Trace, Swab &amp; Quarantine in 60s.</div>
+        </div>
+        <div class="mb-meta" style="color:var(--mint)">
+          4 steps<br/>7 people
+        </div>
+      </button>
 
       <div class="ms-grid" id="ms-grid"></div>
 
@@ -701,6 +727,11 @@ export function renderMissionSelect(
       </div>
     </div>
   `;
+
+  container.querySelector("#ms-tut-btn")!.addEventListener("click", () => {
+    container.style.display = "none";
+    handlers.onStartTutorial();
+  });
 
   const grid = container.querySelector("#ms-grid")!;
   for (const m of catalogue) {
