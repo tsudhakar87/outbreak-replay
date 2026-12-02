@@ -412,7 +412,7 @@ export class OverlayLayer {
         const person = ward.byId.get(id)!;
         htmls.push(
           `<div class="scene-pin scene-pin-clickable" data-person-id="${id}" style="left:${p.x}px;top:${p.y}px">` +
-          `<div class="pin pin-query">⚡ ${ROLE_LABEL[person.role]} #${id}</div>` +
+          `<div class="pin pin-query"><svg width="11" height="11" viewBox="0 0 24 24" fill="currentColor"><path d="M13 2L4 14h7l-1 8 9-12h-7l1-8z"/></svg>${ROLE_LABEL[person.role]} #${id}</div>` +
           `</div>`,
         );
         labeledIds.add(id);

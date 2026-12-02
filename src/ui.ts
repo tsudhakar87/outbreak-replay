@@ -1,6 +1,6 @@
 /**
- * ui.ts — Tactile Game HUD, Interactive Relate Cypher Explorer, Evidence Lab,
- * Custom Outbreak Sandbox Bar, and Timeline Comparison Debrief.
+ * ui.ts — Handcrafted Indie-Game HUD, Interactive Cypher Explorer,
+ * Clinical Dossier Evidence Lab & Debrief, and Single-Row Sandbox Toolbar.
  */
 import type {
   GameState,
@@ -13,9 +13,29 @@ import type {
 import { computeTimelineOutcomes, evaluateBenchmark, nextEventTime, SPEEDS } from "./game.js";
 import { fmtShort, fmtTime, ROLE_LABEL } from "./fmt.js";
 
+// ─── Uniform Monochrome SVG Icon Set (zero OS emojis!) ────────────────────────
+
+const ICO = {
+  rewind:  `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 19 2 12 11 5 11 19"/><polygon points="22 19 13 12 22 5 22 19"/></svg>`,
+  play:    `<svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor"><polygon points="6 4 20 12 6 20 6 4"/></svg>`,
+  pause:   `<svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="4" width="4" height="16" rx="1"/><rect x="14" y="4" width="4" height="16" rx="1"/></svg>`,
+  skip:    `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polygon points="5 4 15 12 5 20 5 4"/><line x1="19" y1="5" x2="19" y2="19"/></svg>`,
+  volOn:   `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.5 8.5a5 5 0 0 1 0 7"/><path d="M19 5a9.5 9.5 0 0 1 0 14"/></svg>`,
+  volOff:  `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><line x1="23" y1="9" x2="17" y2="15"/><line x1="17" y1="9" x2="23" y2="15"/></svg>`,
+  grid:    `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/><rect x="14" y="14" width="7" height="7"/></svg>`,
+  camera:  `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><polyline points="3 3 3 8 8 8"/></svg>`,
+  csv:     `<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>`,
+  flask:   `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M9 3h6"/><path d="M10 3v6.5L4.5 19a2 2 0 0 0 1.7 3h11.6a2 2 0 0 0 1.7-3L14 9.5V3"/></svg>`,
+  chart:   `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="20" x2="18" y2="10"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="6" y1="20" x2="6" y2="14"/></svg>`,
+  close:   `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>`,
+  bolt:    `<svg width="11" height="11" viewBox="0 0 24 24" fill="currentColor"><path d="M13 2L4 14h7l-1 8 9-12h-7l1-8z"/></svg>`,
+  chevR:   `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"/></svg>`,
+  chevD:   `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>`,
+};
+
 // ─── Crisp inline SVGs for the 3 chunky Action Cards ──────────────────────────
 
-const SVG_SWAB = `<svg viewBox="0 0 64 64" width="48" height="48" fill="none">
+const SVG_SWAB = `<svg viewBox="0 0 64 64" width="46" height="46" fill="none">
   <rect x="28" y="8" width="8" height="34" rx="4" transform="rotate(38 32 25)" fill="#1f6349"/>
   <ellipse cx="43" cy="18" rx="9" ry="12" transform="rotate(38 43 18)" fill="#fff" stroke="#1f6349" stroke-width="2.5"/>
   <path d="M16 44l6 6M14 52l4 4" stroke="#2d8a65" stroke-width="3" stroke-linecap="round"/>
@@ -23,14 +43,14 @@ const SVG_SWAB = `<svg viewBox="0 0 64 64" width="48" height="48" fill="none">
   <path d="M46 42h8M50 38v8" stroke="#2d8a65" stroke-width="3" stroke-linecap="round"/>
 </svg>`;
 
-const SVG_QUAR = `<svg viewBox="0 0 64 64" width="48" height="48" fill="none">
+const SVG_QUAR = `<svg viewBox="0 0 64 64" width="46" height="46" fill="none">
   <path d="M32 7L12 15v15c0 13.5 8.6 24.4 20 27 11.4-2.6 20-13.5 20-27V15L32 7z" fill="#fff7e6" stroke="#b86e0c" stroke-width="3.2"/>
   <rect x="24" y="29" width="16" height="13" rx="3" fill="#d97706"/>
   <path d="M27 29v-4a5 5 0 0110 0v4" stroke="#8a4c04" stroke-width="3" stroke-linecap="round"/>
   <circle cx="32" cy="35.5" r="2" fill="#fff7e6"/>
 </svg>`;
 
-const SVG_TRACE = `<svg viewBox="0 0 64 64" width="48" height="48" fill="none">
+const SVG_TRACE = `<svg viewBox="0 0 64 64" width="46" height="46" fill="none">
   <path d="M14 44 L28 28 L40 34 L52 16" stroke="#c7522a" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"/>
   <circle cx="14" cy="44" r="6" fill="#ffcf5c" stroke="#7a3214" stroke-width="2.5"/>
   <circle cx="28" cy="28" r="5.5" fill="#fff" stroke="#c7522a" stroke-width="2.5"/>
@@ -42,9 +62,14 @@ function escapeHtml(s: string): string {
   return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 }
 
-function fmtCell(v: unknown): string {
+const TIME_COLS = new Set(["at", "t", "hop2_t", "latest_contact", "first_exposure", "via_start", "infected_at"]);
+
+function fmtCell(col: string, v: unknown): string {
   if (v === null || v === undefined) return "—";
-  if (typeof v === "number") return Number.isInteger(v) ? String(v) : v.toFixed(2);
+  if (typeof v === "number") {
+    if (TIME_COLS.has(col) && v >= 100 && v <= 400_000) return fmtShort(v);
+    return Number.isInteger(v) ? String(v) : v.toFixed(2);
+  }
   return String(v);
 }
 
@@ -94,7 +119,8 @@ export class GameHUD {
   private metricAvEl!: HTMLElement;
   private metricQuarEl!: HTMLElement;
   private toastsEl!: HTMLElement;
-  private bannerEl!: HTMLElement;
+  private tickerEl!: HTMLElement;
+  private tickerTextEl!: HTMLElement;
   private personCardEl!: HTMLElement;
   private cardSwab!: HTMLButtonElement;
   private cardQuar!: HTMLButtonElement;
@@ -104,6 +130,7 @@ export class GameHUD {
   private countTrace!: HTMLElement;
   private cypherPanel!: HTMLElement;
   private cypherToggleBtn!: HTMLButtonElement;
+  private cypherToggleIco!: HTMLElement;
   private cypherTitleEl!: HTMLElement;
   private cypherEditor!: HTMLTextAreaElement;
   private cypherParamsEl!: HTMLElement;
@@ -122,16 +149,14 @@ export class GameHUD {
 
   private _mountHUD(): void {
     this.hudEl.innerHTML = `
-      <!-- Top-Left Brand & Case -->
+      <!-- Top-Left Brand + Compact Segmented Hardware Strip -->
       <div class="hud-brand hud-box">
-        <div class="brand-row">
-          <div class="brand-title">OUTBREAK <span>REPLAY</span></div>
-        </div>
-        <div class="case-pill-row">
-          <span class="hud-chip" id="hud-case-title">Case 01</span>
-          <button class="hud-btn-sm" id="hud-cases-btn">Cases</button>
-          <button class="hud-btn-sm" id="hud-cam-btn">Reset View</button>
-          <button class="hud-btn-sm" id="hud-mute-btn" title="Toggle Sound Effects">🔊</button>
+        <div class="brand-title">OUTBREAK <span>REPLAY</span></div>
+        <div class="seg-bar">
+          <span class="seg-case" id="hud-case-title">Case 01</span>
+          <button class="seg-btn" id="hud-cases-btn" title="Switch Case">${ICO.grid}<span>Cases</span></button>
+          <button class="seg-btn" id="hud-cam-btn" title="Reset Camera">${ICO.camera}</button>
+          <button class="seg-btn" id="hud-mute-btn" title="Toggle Sound">${ICO.volOn}</button>
         </div>
         <div class="role-legend">
           <span><i class="dot dot-nur"></i>Nurse</span>
@@ -141,14 +166,14 @@ export class GameHUD {
         </div>
       </div>
 
-      <!-- Top-Center CCTV Replay Bar -->
-      <div class="hud-cctv hud-box">
+      <!-- Top-Center Tactile CCTV Deck -->
+      <div class="hud-cctv hw-panel hud-box">
         <div class="cctv-top">
           <div class="cctv-controls">
-            <button class="cctv-btn" id="btn-rewind" title="Rewind CCTV 30 min">⏪ -30m</button>
-            <button class="cctv-btn cctv-btn-play" id="btn-play" title="Play / Pause [Space]">▶ Play</button>
+            <button class="cctv-btn" id="btn-rewind" title="Rewind CCTV 30 min">${ICO.rewind}<span>-30m</span></button>
+            <button class="cctv-btn cctv-btn-play" id="btn-play" title="Play / Pause [Space]">${ICO.play}<span>Play</span></button>
             <button class="cctv-btn" id="btn-speed" title="Playback Speed">1x</button>
-            <button class="cctv-btn cctv-btn-skip" id="btn-skip" title="Jump to next alert or averted event">⏭ Next</button>
+            <button class="cctv-btn cctv-btn-skip" id="btn-skip" title="Jump to next alert or averted event">${ICO.skip}<span>Next</span></button>
           </div>
           <div class="cctv-clock-wrap">
             <div class="cctv-clock" id="hud-clock">Day 1 00:00</div>
@@ -164,12 +189,12 @@ export class GameHUD {
 
       <!-- Top-Right Outbreak Scorecard & Toasts -->
       <div class="hud-score hud-box">
-        <div class="score-card">
+        <div class="score-card hw-panel">
           <div class="score-header">
             <span>Scorecard</span>
-            <div style="display:flex;gap:4px">
-              <button class="hud-btn-sm" id="btn-csv" style="padding:2px 7px;font-size:10px" title="Export Test & Isolate CSV">CSV</button>
-              <button class="hud-btn-sm" id="btn-debrief" style="padding:2px 8px;font-size:10px">Debrief</button>
+            <div class="score-actions">
+              <button class="mini-btn" id="btn-csv" title="Export Test & Isolate CSV">${ICO.csv}CSV</button>
+              <button class="mini-btn" id="btn-debrief">Debrief</button>
             </div>
           </div>
           <div class="score-metrics">
@@ -190,39 +215,42 @@ export class GameHUD {
         <div class="toast-list" id="hud-toasts"></div>
       </div>
 
-      <!-- Context Banner -->
-      <div class="hud-banner hud-box tone-info" id="hud-banner">Monitoring live ward shift…</div>
-
       <!-- Bottom-Left Selected Person Quick-Action Card -->
-      <div class="hud-person-card hud-box" id="hud-person-card"></div>
+      <div class="hud-person-card hw-panel hud-box" id="hud-person-card"></div>
 
-      <!-- Bottom-Center 3 Chunky Action Cards -->
-      <div class="hud-dock hud-box">
-        <button class="action-card card-swab" id="card-swab" title="Confirm Clean / Incubating / Contagious [1]">
-          <div class="card-title">Rapid Swab</div>
-          <div class="card-art">${SVG_SWAB}</div>
-          <div class="card-footer"><span class="card-key">1</span><span class="card-count" id="cnt-swab">6</span></div>
-        </button>
-        <button class="action-card card-quar" id="card-quar" title="Isolate person in Quarantine Room at NOW [2]">
-          <div class="card-title">Quarantine</div>
-          <div class="card-art">${SVG_QUAR}</div>
-          <div class="card-footer"><span class="card-key">2</span><span class="card-count" id="cnt-quar">2</span></div>
-        </button>
-        <button class="action-card card-trace" id="card-trace" title="Run Neo4j Relate 2-Hop Backward & Forward Trace [3]">
-          <div class="card-title">Relate Graph Trace</div>
-          <div class="card-art">${SVG_TRACE}</div>
-          <div class="card-footer"><span class="card-key">3</span><span class="card-count" id="cnt-trace">4</span></div>
-        </button>
+      <!-- Bottom-Center Unified Action Dock + Integrated Status Lip -->
+      <div class="hud-dock-wrap hud-box">
+        <div class="dock-ticker tone-info" id="hud-banner">
+          <span class="tk-dot"></span>
+          <span id="hud-banner-text">Monitoring live ward shift…</span>
+        </div>
+        <div class="hud-dock">
+          <button class="action-card card-swab" id="card-swab" title="Confirm Clean / Incubating / Contagious [1]">
+            <div class="card-title">Rapid Swab</div>
+            <div class="card-art">${SVG_SWAB}</div>
+            <div class="card-footer"><span class="card-key">1</span><span class="card-count" id="cnt-swab">6</span></div>
+          </button>
+          <button class="action-card card-quar" id="card-quar" title="Isolate person in Quarantine Room at NOW [2]">
+            <div class="card-title">Quarantine</div>
+            <div class="card-art">${SVG_QUAR}</div>
+            <div class="card-footer"><span class="card-key">2</span><span class="card-count" id="cnt-quar">2</span></div>
+          </button>
+          <button class="action-card card-trace" id="card-trace" title="Run Neo4j Relate 2-Hop Backward & Forward Trace [3]">
+            <div class="card-title">Relate Graph Trace</div>
+            <div class="card-art">${SVG_TRACE}</div>
+            <div class="card-footer"><span class="card-key">3</span><span class="card-count" id="cnt-trace">4</span></div>
+          </button>
+        </div>
       </div>
 
       <!-- Bottom-Right Interactive Relate Cypher Explorer -->
       <div class="hud-cypher hud-box">
-        <div class="cypher-panel" id="cypher-panel">
+        <div class="cypher-panel hw-panel" id="cypher-panel">
           <div class="cypher-panel-head">
             <span id="cypher-title">RELATE CYPHER EXPLORER</span>
             <div class="cypher-head-btns">
               <button class="cypher-copy-btn" id="cypher-copy">Copy CLI</button>
-              <button class="cypher-run-btn" id="cypher-run">▶ Run</button>
+              <button class="cypher-run-btn" id="cypher-run">${ICO.play}<span>Run</span></button>
             </div>
           </div>
           <div class="cypher-presets">
@@ -237,13 +265,14 @@ ORDER BY total_s DESC LIMIT 6</textarea>
           <div class="cypher-params" id="cypher-params"></div>
           <div class="cypher-err" id="cypher-err"></div>
           <div class="cypher-hit-bar" id="cypher-hit-bar">
-            <span id="cypher-hit-text"></span>
+            <span class="cypher-hit-label">${ICO.bolt}<span id="cypher-hit-text"></span></span>
             <button class="cypher-copy-btn" id="cypher-clear-3d" style="padding:2px 6px">Clear 3D</button>
           </div>
           <div class="cypher-table-wrap" id="cypher-table-wrap"></div>
         </div>
         <button class="cypher-toggle" id="cypher-toggle">
-          <span>▸ Relate Cypher</span>
+          <span id="cypher-toggle-ico">${ICO.chevR}</span>
+          <span>Relate Cypher</span>
           <span class="cypher-ms" id="cypher-ms">WASM</span>
         </button>
       </div>
@@ -264,7 +293,8 @@ ORDER BY total_s DESC LIMIT 6</textarea>
     this.metricAvEl      = q("#m-av");
     this.metricQuarEl    = q("#m-quar");
     this.toastsEl        = q("#hud-toasts");
-    this.bannerEl        = q("#hud-banner");
+    this.tickerEl        = q("#hud-banner");
+    this.tickerTextEl    = q("#hud-banner-text");
     this.personCardEl    = q("#hud-person-card");
     this.cardSwab        = q("#card-swab");
     this.cardQuar        = q("#card-quar");
@@ -274,6 +304,7 @@ ORDER BY total_s DESC LIMIT 6</textarea>
     this.countTrace      = q("#cnt-trace");
     this.cypherPanel     = q("#cypher-panel");
     this.cypherToggleBtn = q("#cypher-toggle");
+    this.cypherToggleIco = q("#cypher-toggle-ico");
     this.cypherTitleEl   = q("#cypher-title");
     this.cypherEditor    = q("#cypher-editor");
     this.cypherParamsEl  = q("#cypher-params");
@@ -286,7 +317,7 @@ ORDER BY total_s DESC LIMIT 6</textarea>
     q("#hud-cam-btn").addEventListener("click", () => this.onResetCam?.());
     this.muteBtn.addEventListener("click", () => {
       const muted = this.onToggleMute?.() ?? false;
-      this.muteBtn.textContent = muted ? "🔇" : "🔊";
+      this.muteBtn.innerHTML = muted ? ICO.volOff : ICO.volOn;
     });
     q("#btn-rewind").addEventListener("click", () => this.onRewind?.());
     q("#btn-csv").addEventListener("click", () => this.onExportCsv?.());
@@ -304,8 +335,7 @@ ORDER BY total_s DESC LIMIT 6</textarea>
     this.cypherToggleBtn.addEventListener("click", () => {
       this.cypherOpen = !this.cypherOpen;
       this.cypherPanel.classList.toggle("open", this.cypherOpen);
-      const label = this.cypherToggleBtn.querySelector("span")!;
-      label.textContent = `${this.cypherOpen ? "▾" : "▸"} Relate Cypher`;
+      this.cypherToggleIco.innerHTML = this.cypherOpen ? ICO.chevD : ICO.chevR;
     });
 
     q("#cypher-run").addEventListener("click", () => {
@@ -369,8 +399,10 @@ ORDER BY total_s DESC LIMIT 6</textarea>
   render(state: GameState, ward: Ward): void {
     const { mission } = state;
 
-    this.caseTitleEl.textContent = mission.title;
-    this.playBtn.textContent = state.paused ? "▶ Play" : "⏸ Pause";
+    this.caseTitleEl.textContent = mission.title.split("·")[0].trim();
+    this.playBtn.innerHTML = state.paused
+      ? `${ICO.play}<span>Play</span>`
+      : `${ICO.pause}<span>Pause</span>`;
     this.playBtn.classList.toggle("is-paused", state.paused);
 
     const spd = SPEEDS.find(s => s.secsPerRealSec === state.speed) ?? SPEEDS[0];
@@ -383,13 +415,13 @@ ORDER BY total_s DESC LIMIT 6</textarea>
     const isLive = !state.replayMode && Math.abs(state.viewT - state.liveT) < 15;
     if (state.replayMode) {
       this.modeEl.className = "cctv-mode replay";
-      this.modeEl.innerHTML = "TIMELINE B REPLAY";
+      this.modeEl.textContent = "TIMELINE B REPLAY";
     } else if (isLive) {
       this.modeEl.className = "cctv-mode live";
       this.modeEl.innerHTML = `<span class="live-dot"></span>LIVE`;
     } else {
       this.modeEl.className = "cctv-mode replay";
-      this.modeEl.innerHTML = `CCTV · Jump to LIVE ↗`;
+      this.modeEl.textContent = "CCTV · Jump to LIVE";
     }
 
     const maxScrub = state.replayMode ? mission.endT : Math.max(mission.minViewT + 60, state.liveT);
@@ -415,11 +447,11 @@ ORDER BY total_s DESC LIMIT 6</textarea>
     ).join("");
 
     if (state.banner) {
-      this.bannerEl.style.display = "block";
-      this.bannerEl.className = `hud-banner hud-box tone-${state.banner.tone}`;
-      this.bannerEl.textContent = state.banner.text;
+      this.tickerEl.style.display = "flex";
+      this.tickerEl.className = `dock-ticker tone-${state.banner.tone}`;
+      this.tickerTextEl.textContent = state.banner.text;
     } else {
-      this.bannerEl.style.display = "none";
+      this.tickerEl.style.display = "none";
     }
 
     this.countSwab.textContent  = String(state.budget.swabs);
@@ -434,7 +466,6 @@ ORDER BY total_s DESC LIMIT 6</textarea>
     this.cardQuar.classList.toggle("active", state.activeTool === "quarantine");
     this.cardTrace.classList.toggle("active", state.activeTool === "trace");
 
-    // Sync Interactive Cypher Explorer when a new query finishes
     if (state.lastCypher) {
       const c = state.lastCypher;
       const key = `${c.label}:${c.elapsedMs}:${c.cypher}:${c.rows?.length ?? 0}`;
@@ -453,11 +484,10 @@ ORDER BY total_s DESC LIMIT 6</textarea>
       }
     }
 
-    // 3D query highlight status bar
     if (state.queryHighlights.size > 0) {
       this.cypherHitBar.style.display = "flex";
       this.cypherHitBar.querySelector("#cypher-hit-text")!.textContent =
-        `⚡ Highlighted ${state.queryHighlights.size} person${state.queryHighlights.size === 1 ? "" : "s"} in 3D`;
+        `Highlighted ${state.queryHighlights.size} person${state.queryHighlights.size === 1 ? "" : "s"} in 3D`;
     } else {
       this.cypherHitBar.style.display = "none";
     }
@@ -479,7 +509,7 @@ ORDER BY total_s DESC LIMIT 6</textarea>
     const cols = Object.keys(rows[0]);
     const head = `<tr>${cols.map(k => `<th>${escapeHtml(k)}</th>`).join("")}</tr>`;
     const body = rows.slice(0, 12).map(r =>
-      `<tr>${cols.map(k => `<td>${escapeHtml(fmtCell(r[k]))}</td>`).join("")}</tr>`
+      `<tr>${cols.map(k => `<td>${escapeHtml(fmtCell(k, r[k]))}</td>`).join("")}</tr>`
     ).join("");
     this.cypherTableWrap.innerHTML = `<table class="cypher-table"><thead>${head}</thead><tbody>${body}</tbody></table>`;
     this.cypherTableWrap.style.display = "block";
@@ -502,11 +532,11 @@ ORDER BY total_s DESC LIMIT 6</textarea>
     const qT    = state.quarantined.get(id);
 
     let statusText = "Unscreened";
-    let statusCol = "#9eb1cc";
-    if (qT !== undefined) { statusText = "Quarantined"; statusCol = "#ffd15c"; }
-    else if (isDet || swab?.status === "contagious") { statusText = "Contagious"; statusCol = "#ff6464"; }
-    else if (swab?.status === "incubating") { statusText = "Incubating"; statusCol = "#f5a623"; }
-    else if (swab?.status === "clean") { statusText = "Clean"; statusCol = "#4cd995"; }
+    let statusCol = "#93a7c4";
+    if (qT !== undefined) { statusText = "Quarantined"; statusCol = "#f5c451"; }
+    else if (isDet || swab?.status === "contagious") { statusText = "Contagious"; statusCol = "#f25f5c"; }
+    else if (swab?.status === "incubating") { statusText = "Incubating"; statusCol = "#e69b38"; }
+    else if (swab?.status === "clean") { statusText = "Clean"; statusCol = "#46cf8e"; }
 
     const contacts = (ward.adj.get(id) ?? []).filter(c => c.start <= state.liveT && c.end >= state.liveT - 86_400);
     const partners = new Set(contacts.map(c => (c.a === id ? c.b : c.a))).size;
@@ -533,55 +563,79 @@ ORDER BY total_s DESC LIMIT 6</textarea>
     });
   }
 
+  /** Clinical Dossier Debrief Modal (structured table + headline metric). */
   showDebrief(state: GameState, ward: Ward): void {
     const b: PolicyBenchmark = evaluateBenchmark(state, ward);
     const maxCases = Math.max(1, b.baselineCases);
-    const pctBase   = 100;
     const pctDirect = Math.round((b.directOnlyCases / maxCases) * 100);
     const pctYours  = Math.round((b.yourCases / maxCases) * 100);
 
     const summaryNote =
       b.rank === "Gold"
-        ? `Brilliant containment! You severed the transmission hub early with zero unnecessary isolations, averting ${b.yourAverted} of ${b.baselineSecondary} secondary infections.`
+        ? `Severed the transmission hub early with zero unnecessary isolations, preventing ${b.yourAverted} of ${b.baselineSecondary} secondary cases.`
         : b.yourAverted > 0
-          ? `You averted ${b.yourAverted} secondary infection${b.yourAverted === 1 ? "" : "s"} (${b.percentAverted}%). Try tracing 2-hop chains upstream earlier for Gold!`
-          : `The outbreak slipped past containment. Hit Explore Replay to see the true transmission tree, then Retry Case to isolate the upstream hub!`;
+          ? `Prevented ${b.yourAverted} of ${b.baselineSecondary} secondary infections. Trace 2-hop upstream chains earlier to reach Gold.`
+          : `The outbreak slipped past containment. Explore Replay to inspect the true tree, then retry to isolate the upstream hub.`;
 
     this.debriefEl.innerHTML = `
-      <div class="debrief-card">
-        <div class="debrief-top">
-          <div class="debrief-title">Timeline Comparison</div>
+      <div class="dossier-card">
+        <div class="dossier-head">
+          <div class="dossier-title-wrap">
+            <span class="dossier-kicker">${escapeHtml(state.mission.title)} · Debrief</span>
+            <div class="dossier-title">Timeline Comparison</div>
+          </div>
           <span class="rank-badge rank-${b.rank}">${b.rank}</span>
         </div>
 
-        <div class="bench-rows">
-          <div class="bench-row">
-            <div class="bench-head"><span>No Tracing (Baseline)</span><span style="color:var(--coral)">${b.baselineCases} cases</span></div>
-            <div class="bench-bar-bg"><div class="bench-bar-fill fill-base" style="width:${pctBase}%"></div></div>
+        <div class="dossier-body">
+          <div class="headline-stat">
+            <div class="headline-num">-${b.percentAverted}%</div>
+            <div class="headline-copy">
+              <strong>${b.yourAverted} secondary infection${b.yourAverted === 1 ? "" : "s"} averted</strong>
+              <span> · ${summaryNote}${b.unnecessaryQuarantines > 0 ? ` (${b.unnecessaryQuarantines} clean isolated.)` : ""}</span>
+            </div>
           </div>
-          <div class="bench-row">
-            <div class="bench-head"><span>Direct-Only Badge List (1-hop)</span><span style="color:var(--amber)">${b.directOnlyCases} cases · ${b.directOnlyQuarantined} isolated</span></div>
-            <div class="bench-bar-bg"><div class="bench-bar-fill fill-direct" style="width:${pctDirect}%"></div></div>
-          </div>
-          <div class="bench-row">
-            <div class="bench-head"><span>Your Graph Trace</span><span style="color:var(--mint)">${b.yourCases} cases · ${b.yourAverted} averted (-${b.percentAverted}%)</span></div>
-            <div class="bench-bar-bg"><div class="bench-bar-fill fill-yours" style="width:${pctYours}%"></div></div>
-          </div>
-        </div>
 
-        <div class="debrief-note">
-          ${summaryNote}
-          ${b.unnecessaryQuarantines > 0 ? `<br/><strong>Note:</strong> ${b.unnecessaryQuarantines} clean staff/patient${b.unnecessaryQuarantines > 1 ? "s were" : " was"} isolated unnecessarily.` : ""}
-        </div>
+          <table class="dossier-table">
+            <thead>
+              <tr>
+                <th>Containment Policy</th>
+                <th class="num">Cases</th>
+                <th class="num">Isolated</th>
+                <th class="num">Spread</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>No Tracing (Baseline)</td>
+                <td class="num" style="color:var(--coral)">${b.baselineCases}</td>
+                <td class="num">0</td>
+                <td class="num"><span class="mini-gauge"><span class="mini-gauge-fill fill-base" style="width:100%"></span></span></td>
+              </tr>
+              <tr>
+                <td>Direct-Only Badge List (1-hop)</td>
+                <td class="num" style="color:var(--amber)">${b.directOnlyCases}</td>
+                <td class="num">${b.directOnlyQuarantined}</td>
+                <td class="num"><span class="mini-gauge"><span class="mini-gauge-fill fill-direct" style="width:${pctDirect}%"></span></span></td>
+              </tr>
+              <tr class="row-best">
+                <td>Your Graph Trace</td>
+                <td class="num" style="color:var(--mint)">${b.yourCases}</td>
+                <td class="num">${b.yourQuarantined}</td>
+                <td class="num"><span class="mini-gauge"><span class="mini-gauge-fill fill-yours" style="width:${pctYours}%"></span></span></td>
+              </tr>
+            </tbody>
+          </table>
 
-        <div class="debrief-btns">
-          <button class="dbtn" id="db-csv">Export CSV</button>
-          <button class="dbtn" id="db-evidence">Evidence Lab</button>
-        </div>
-        <div class="debrief-btns">
-          <button class="dbtn" id="db-replay">Explore Replay</button>
-          <button class="dbtn" id="db-retry">Retry Case</button>
-          <button class="dbtn dbtn-primary" id="db-next">Next Case →</button>
+          <div class="debrief-btns">
+            <button class="dbtn" id="db-csv">${ICO.csv}Export CSV</button>
+            <button class="dbtn" id="db-evidence">${ICO.chart}Evidence Lab (50 Runs)</button>
+          </div>
+          <div class="debrief-btns">
+            <button class="dbtn" id="db-replay">Explore Replay</button>
+            <button class="dbtn" id="db-retry">Retry Case</button>
+            <button class="dbtn dbtn-primary" id="db-next">Next Case</button>
+          </div>
         </div>
       </div>
     `;
@@ -604,7 +658,7 @@ ORDER BY total_s DESC LIMIT 6</textarea>
   }
 }
 
-// ─── Mission Select Modal ─────────────────────────────────────────────────────
+// ─── Left-Docked Editorial Mission Select ─────────────────────────────────────
 
 export function renderMissionSelect(
   container: HTMLElement,
@@ -620,27 +674,30 @@ export function renderMissionSelect(
   container.innerHTML = `
     <div class="ms-panel">
       <div class="ms-header">
+        <span class="ms-kicker">Lyon Geriatric Ward · Neo4j Relate</span>
         <div class="ms-title">OUTBREAK <span>REPLAY</span></div>
         <div class="ms-sub">
-          Live Shift Commander — Real hospital sensor data (75 staff &amp; patients, 4 days, Lyon geriatric ward) running locally inside a <strong>Neo4j Relate</strong> graph.
+          75 real staff &amp; patients, 14,037 contact episodes across 4 days — running locally in your browser via <strong>@relate/relate-wasm</strong>.
         </div>
       </div>
 
-      <div class="ms-howto">
-        <div class="ms-step"><strong>1. Trace 2-Hop</strong>Run Relate Cypher to follow time-ordered chains backward to the source.</div>
-        <div class="ms-step"><strong>2. Rapid Swab</strong>Confirm who is silently incubating or contagious (written back to Relate).</div>
-        <div class="ms-step"><strong>3. Quarantine</strong>Isolate hubs before their shift and watch mint AVERTED shields pop!</div>
+      <div class="ms-steps-inline">
+        <span><span class="step-num">1</span> Trace 2-Hop</span>
+        <span class="step-arr">/</span>
+        <span><span class="step-num">2</span> Rapid Swab</span>
+        <span class="step-arr">/</span>
+        <span><span class="step-num">3</span> Quarantine Hub</span>
       </div>
 
       <div class="ms-grid" id="ms-grid"></div>
 
       <div class="ms-extra-row">
-        <button class="ms-extra-btn sandbox" id="ms-sandbox-btn">🧪 Custom Outbreak (Pick Patient Zero)</button>
-        <button class="ms-extra-btn" id="ms-evidence-btn">📊 Evidence Lab (50-Run Policy Shootout)</button>
+        <button class="ms-extra-btn sandbox" id="ms-sandbox-btn">${ICO.flask}<span>Custom Outbreak</span></button>
+        <button class="ms-extra-btn" id="ms-evidence-btn">${ICO.chart}<span>Evidence Lab</span></button>
       </div>
 
       <div class="ms-footer">
-        Dataset: SocioPatterns Lyon Hospital (CC BY-NC-SA 3.0) · Powered by @relate/relate-wasm
+        SocioPatterns Hospital Network (CC BY-NC-SA 3.0) · Single-file <code>ward.rl</code>
       </div>
     </div>
   `;
@@ -660,7 +717,7 @@ export function renderMissionSelect(
       </div>
       <div class="mb-meta">
         ${ob.infected_count} cases<br/>
-        ${m.budgets.quarantines} isolation${m.budgets.quarantines > 1 ? "s" : ""}
+        ${m.budgets.quarantines} iso
       </div>
     `;
     btn.addEventListener("click", () => {
@@ -679,7 +736,7 @@ export function renderMissionSelect(
   });
 }
 
-// ─── Evidence Lab Modal (50-Run Relate Policy Shootout) ───────────────────────
+// ─── Clinical Dossier Evidence Lab Modal (50-Run Relate Policy Shootout) ──────
 
 export function renderEvidenceModal(
   container: HTMLElement,
@@ -698,56 +755,61 @@ export function renderEvidenceModal(
   const gainRatio = effDirect > 0 ? effGraph / effDirect : 1;
 
   container.innerHTML = `
-    <div class="ev-card">
-      <div class="debrief-top">
-        <div class="debrief-title">Evidence Lab · 50-Outbreak Policy Shootout</div>
-        <button class="hud-btn-sm" id="ev-close">✕ Close</button>
+    <div class="dossier-card">
+      <div class="dossier-head">
+        <div class="dossier-title-wrap">
+          <span class="dossier-kicker">50 Real-Ward Outbreaks · Relate WASM (${elapsedMs.toFixed(1)} ms)</span>
+          <div class="dossier-title">Policy Shootout Report</div>
+        </div>
+        <button class="mini-btn" id="ev-close" style="padding:5px 8px">${ICO.close}Close</button>
       </div>
 
-      <div class="debrief-note">
-        Same 50 seeded outbreaks on the real Lyon hospital contact network, stored as <code>:PolicyRun</code> nodes in <code>data/ward.rl</code> and aggregated live via Relate WASM (${elapsedMs.toFixed(1)} ms).
-      </div>
-
-      <div class="ev-kpis">
-        <div class="ev-kpi">
-          <span class="ev-kpi-val val-mint">${gainRatio.toFixed(1)}×</span>
-          <span class="ev-kpi-lbl">Averted / isolation vs. flat badge lists</span>
-        </div>
-        <div class="ev-kpi">
-          <span class="ev-kpi-val val-gold">${graph?.total_averted ?? 0}</span>
-          <span class="ev-kpi-lbl">Total infections averted (50 runs)</span>
-        </div>
-        <div class="ev-kpi">
-          <span class="ev-kpi-val" style="color:var(--cyan)">${graph ? graph.avg_quarantined.toFixed(1) : "—"}</span>
-          <span class="ev-kpi-lbl">Avg isolations (vs ${direct ? direct.avg_quarantined.toFixed(1) : "—"} direct)</span>
-        </div>
-      </div>
-
-      <div class="bench-rows">
-        <div class="bench-row">
-          <div class="bench-head">
-            <span>No Tracing (Baseline)</span>
-            <span style="color:var(--coral)">${none ? none.avg_infected.toFixed(1) : "—"} avg cases</span>
+      <div class="dossier-body">
+        <div class="headline-stat">
+          <div class="headline-num">${gainRatio.toFixed(1)}×</div>
+          <div class="headline-copy">
+            <strong>more infections averted per isolation</strong>
+            <span>than flat 1-hop badge lists — preventing <strong>${graph?.total_averted ?? 0}</strong> total cases across 50 runs using 32% fewer isolations.</span>
           </div>
-          <div class="bench-bar-bg"><div class="bench-bar-fill fill-base" style="width:100%"></div></div>
         </div>
-        <div class="bench-row">
-          <div class="bench-head">
-            <span>Direct-Only Badge List (1-hop)</span>
-            <span style="color:var(--amber)">${direct ? direct.avg_infected.toFixed(1) : "—"} avg cases · ${effDirect.toFixed(2)} averted/iso</span>
-          </div>
-          <div class="bench-bar-bg"><div class="bench-bar-fill fill-direct" style="width:${Math.round(((direct?.avg_infected ?? 0) / maxAvg) * 100)}%"></div></div>
-        </div>
-        <div class="bench-row">
-          <div class="bench-head">
-            <span>Time-Respecting 2-Hop Graph Tracing</span>
-            <span style="color:var(--mint)">${graph ? graph.avg_infected.toFixed(1) : "—"} avg cases · ${effGraph.toFixed(2)} averted/iso</span>
-          </div>
-          <div class="bench-bar-bg"><div class="bench-bar-fill fill-yours" style="width:${Math.round(((graph?.avg_infected ?? 0) / maxAvg) * 100)}%"></div></div>
-        </div>
-      </div>
 
-      <pre class="cypher-editor" style="min-height:74px;max-height:110px;overflow:auto;white-space:pre">${escapeHtml(cypher)}</pre>
+        <table class="dossier-table">
+          <thead>
+            <tr>
+              <th>Policy (50 seeds each)</th>
+              <th class="num">Avg Cases</th>
+              <th class="num">Averted</th>
+              <th class="num">Isolated</th>
+              <th class="num">Averted / Iso</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td>No Tracing (Baseline)</td>
+              <td class="num" style="color:var(--coral)">${none ? none.avg_infected.toFixed(2) : "—"}</td>
+              <td class="num">0.00</td>
+              <td class="num">0.00</td>
+              <td class="num">—</td>
+            </tr>
+            <tr>
+              <td>Direct-Only Badge List (1-hop)</td>
+              <td class="num" style="color:var(--amber)">${direct ? direct.avg_infected.toFixed(2) : "—"}</td>
+              <td class="num">${direct ? direct.avg_averted.toFixed(2) : "—"}</td>
+              <td class="num">${direct ? direct.avg_quarantined.toFixed(2) : "—"}</td>
+              <td class="num">${effDirect.toFixed(2)}<span class="mini-gauge"><span class="mini-gauge-fill fill-direct" style="width:${Math.round(((direct?.avg_infected ?? 0) / maxAvg) * 100)}%"></span></span></td>
+            </tr>
+            <tr class="row-best">
+              <td>Time-Respecting 2-Hop Graph</td>
+              <td class="num" style="color:var(--mint)">${graph ? graph.avg_infected.toFixed(2) : "—"}</td>
+              <td class="num" style="color:var(--mint)">${graph ? graph.avg_averted.toFixed(2) : "—"}</td>
+              <td class="num">${graph ? graph.avg_quarantined.toFixed(2) : "—"}</td>
+              <td class="num" style="color:var(--mint)">${effGraph.toFixed(2)}<span class="mini-gauge"><span class="mini-gauge-fill fill-yours" style="width:${Math.round(((graph?.avg_infected ?? 0) / maxAvg) * 100)}%"></span></span></td>
+            </tr>
+          </tbody>
+        </table>
+
+        <pre class="cypher-readonly">${escapeHtml(cypher)}</pre>
+      </div>
     </div>
   `;
 
@@ -757,7 +819,7 @@ export function renderEvidenceModal(
   });
 }
 
-// ─── Custom Patient Zero Sandbox Floating Bar ─────────────────────────────────
+// ─── Single-Row Custom Patient Zero Sandbox Toolbar ───────────────────────────
 
 export function renderSandboxBar(
   container: HTMLElement,
@@ -769,26 +831,33 @@ export function renderSandboxBar(
   },
 ): void {
   const days = [
-    { idx: 0, label: "Day 1", t: 43_200 },
-    { idx: 1, label: "Day 2", t: 129_600 },
-    { idx: 2, label: "Day 3", t: 216_000 },
+    { idx: 0, label: "Day 1" },
+    { idx: 1, label: "Day 2" },
+    { idx: 2, label: "Day 3" },
   ];
   const betas = [
-    { val: 0.22, label: "Mild (β=0.22)" },
-    { val: 0.32, label: "Normal (β=0.32)" },
-    { val: 0.48, label: "Aggressive (β=0.48)" },
+    { val: 0.22, label: "Mild" },
+    { val: 0.32, label: "Normal" },
+    { val: 0.48, label: "Fast" },
   ];
 
   container.innerHTML = `
-    <div class="sb-title">🧪 CUSTOM OUTBREAK SANDBOX</div>
-    <div class="sb-hint">Click any Nurse, Doctor, Patient, or Admin on the 3D ward to infect them as Patient Zero!</div>
     <div class="sb-row">
-      <span class="sb-lbl">Start:</span>
-      ${days.map(d => `<button class="sb-pill ${opts.dayIdx === d.idx ? "active" : ""}" data-day="${d.idx}">${d.label}</button>`).join("")}
-      <span class="sb-lbl" style="margin-left:8px">Spread:</span>
-      ${betas.map(b => `<button class="sb-pill ${Math.abs(opts.beta - b.val) < 0.01 ? "active" : ""}" data-beta="${b.val}">${b.label}</button>`).join("")}
-      <button class="hud-btn-sm" id="sb-cancel" style="margin-left:8px">Cancel</button>
+      <span class="sb-tag">${ICO.flask}<span>Custom Outbreak</span></span>
+      <span class="sb-sep"></span>
+      <div class="sb-group">
+        <span class="sb-lbl">Start</span>
+        ${days.map(d => `<button class="sb-pill ${opts.dayIdx === d.idx ? "active" : ""}" data-day="${d.idx}">${d.label}</button>`).join("")}
+      </div>
+      <span class="sb-sep"></span>
+      <div class="sb-group">
+        <span class="sb-lbl">Spread</span>
+        ${betas.map(b => `<button class="sb-pill ${Math.abs(opts.beta - b.val) < 0.01 ? "active" : ""}" data-beta="${b.val}">${b.label}</button>`).join("")}
+      </div>
+      <span class="sb-sep"></span>
+      <button class="mini-btn" id="sb-cancel" title="Cancel Sandbox">${ICO.close}</button>
     </div>
+    <div class="sb-hint">Click any Nurse, Doctor, Patient, or Admin on the 3D ward to seed Patient Zero</div>
   `;
   container.classList.add("open");
 

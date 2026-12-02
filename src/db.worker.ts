@@ -187,7 +187,7 @@ const QUERIES = {
   recordTrace: `
     UNWIND $rows AS r
     MATCH (inv:Investigation {id: $invId}), (p:Person {id: r.personId})
-    CREATE (inv)-[:TRACED {hop: r.hop, kind: r.kind, t: r.t, duration_s: r.dur}]->(p)
+    CREATE (inv)-[:TRACED {hop: r.hop, kind: r.kind, at: r.t, duration_s: r.dur}]->(p)
     RETURN count(p) AS recorded`,
 
   policyShootout: `
