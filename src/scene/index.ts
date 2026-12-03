@@ -66,12 +66,12 @@ export class WardScene {
     const w = mount.clientWidth || 1280;
     const h = mount.clientHeight || 720;
     this.camera = new THREE.PerspectiveCamera(32, w / h, 0.5, 220);
-    this.camera.position.set(-15, 29, 31);
-    this.camera.lookAt(0, 0, -0.5);
+    this.camera.position.set(-17.5, 33.5, 36.5);
+    this.camera.lookAt(0, 0, 1.4);
 
     // Smooth OrbitControls (zoom, pan, gentle angle tilt)
     this.controls = new OrbitControls(this.camera, this.renderer.domElement);
-    this.controls.target.set(0, 0, -0.5);
+    this.controls.target.set(0, 0, 1.4);
     this.controls.enableDamping = true;
     this.controls.dampingFactor = 0.08;
     this.controls.minDistance = 18;
@@ -221,8 +221,8 @@ export class WardScene {
 
   /** Smoothly reset camera to the hero isometric framing. */
   resetCamera(): void {
-    this.camera.position.set(-15, 29, 31);
-    this.controls.target.set(0, 0, -0.5);
+    this.camera.position.set(-17.5, 33.5, 36.5);
+    this.controls.target.set(0, 0, 1.4);
     this.controls.update();
   }
 

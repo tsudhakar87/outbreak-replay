@@ -228,8 +228,7 @@ export class GameHUD {
       <!-- Bottom-Center Unified Action Dock + Integrated Status Lip -->
       <div class="hud-dock-wrap hud-box">
         <div class="dock-ticker tone-info" id="hud-banner">
-          <span class="tk-dot"></span>
-          <span id="hud-banner-text">Monitoring live ward shift…</span>
+          <span class="tk-msg"><span class="tk-dot"></span><span id="hud-banner-text">Monitoring live ward shift…</span></span>
           <button class="ticker-resume-btn" id="hud-resume-btn" style="display:none">Resume Shift ▶</button>
           <button class="ticker-chip" id="hud-cancel-tool-btn" style="display:none">Cancel [Esc]</button>
           <button class="ticker-chip" id="hud-clear-trace-btn" style="display:none">× Clear Trace</button>
