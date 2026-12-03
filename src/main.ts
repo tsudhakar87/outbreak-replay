@@ -27,11 +27,13 @@ import {
   applyTraceRibbons,
   buildExposureCsv,
   buildMissionCatalogue,
+  dismissDayHandoff,
   evaluateBenchmark,
   initialState,
   knownPositives,
   LATENT_S,
   nextEventTime,
+  releaseQuarantine,
   setActiveTool,
   setViewTime,
   simulateCustomOutbreak,
@@ -137,9 +139,10 @@ async function boot() {
   const sceneMount = document.getElementById("scene-mount")!;
   const hudEl      = document.getElementById("hud")!;
   const debriefEl  = document.getElementById("debrief-modal")!;
+  const dayModalEl = document.getElementById("day-modal")!;
 
   const scene = new WardScene(sceneMount, ward);
-  const hud   = new GameHUD(hudEl, debriefEl);
+  const hud   = new GameHUD(hudEl, debriefEl, dayModalEl);
 
   app = {
     realWardJson: json,
@@ -329,12 +332,24 @@ async function executeTool(personId: number, tool: Exclude<ToolId, null>) {
     if (next !== prev) {
       sfx.playQuarantine();
       commitState(next);
+      const isCleanSwab = prev.swabbed.get(personId)?.status === "clean";
+      if (next.paused && next.outbreak.id !== TUTORIAL_OUTBREAK_ID && !isCleanSwab) {
+        const invId = next.investigationId;
+        const qAt = next.liveT;
+        window.setTimeout(() => {
+          if (!app || !app.state) return;
+          if (app.state.investigationId !== invId || app.state.liveT !== qAt) return;
+          if (app.state.paused && !app.state.over && !app.state.dayHandoff) {
+            commitState({ ...app.state, viewT: app.state.liveT, paused: false });
+          }
+        }, 900);
+      }
       // Live write-back to Relate WASM
       try {
         const res = await app.db.recordQuarantine(next.investigationId, personId, next.liveT);
-        if (app.state === next) {
+        if (app.state && app.state.investigationId === next.investigationId) {
           commitState({
-            ...next,
+            ...app.state,
             lastCypher: {
               label: "WRITE-BACK · QUARANTINE",
               cypher: res.cypher,
@@ -625,7 +640,9 @@ function wireEvents(ctx: AppCtx) {
     if (!ctx.state) return;
     sfx.playCard();
     const s = ctx.state;
-    if (s.paused && !s.replayMode && Math.abs(s.viewT - s.liveT) > 15) {
+    if (s.dayHandoff) {
+      commitState(dismissDayHandoff(s));
+    } else if (s.paused && !s.replayMode && Math.abs(s.viewT - s.liveT) > 15) {
       commitState({ ...s, viewT: s.liveT, paused: false });
     } else if (s.over && !s.replayMode) {
       commitState({ ...s, replayMode: true, viewT: s.mission.startT, paused: false }, true);
@@ -650,9 +667,10 @@ function wireEvents(ctx: AppCtx) {
 
   hud.onSkipNext = () => {
     if (!ctx.state || ctx.state.over) return;
-    const targetT = nextEventTime(ctx.state, ctx.ward);
-    const delta = Math.max(60, targetT - ctx.state.liveT + 1);
-    const unpaused = { ...ctx.state, paused: false, viewT: ctx.state.liveT };
+    const base = ctx.state.dayHandoff ? dismissDayHandoff(ctx.state) : ctx.state;
+    const targetT = nextEventTime(base, ctx.ward);
+    const delta = Math.max(60, targetT - base.liveT + 1);
+    const unpaused = { ...base, paused: false, viewT: base.liveT };
     commitState(advanceClock(unpaused, ctx.ward, delta), true);
   };
 
@@ -674,6 +692,18 @@ function wireEvents(ctx: AppCtx) {
 
   hud.onQuickAction = (personId: number, tool: Exclude<ToolId, null>) => {
     void executeTool(personId, tool);
+  };
+
+  hud.onReleaseQuarantine = (personId: number) => {
+    if (!ctx.state) return;
+    sfx.playCard();
+    commitState(releaseQuarantine(ctx.state, ctx.ward, personId));
+  };
+
+  hud.onDismissDayHandoff = () => {
+    if (!ctx.state) return;
+    sfx.playCard();
+    commitState(dismissDayHandoff(ctx.state));
   };
 
   hud.onResetCam = () => ctx.scene.resetCamera();
@@ -705,12 +735,12 @@ function wireEvents(ctx: AppCtx) {
       hud.showDebrief(ctx.state, ctx.ward);
       return;
     }
-    let s = { ...ctx.state, paused: false, viewT: ctx.state.liveT };
+    let s: GameState = { ...ctx.state, dayHandoff: null, paused: false, viewT: ctx.state.liveT };
     let guard = 0;
     while (!s.over && guard++ < 60) {
       const nt = nextEventTime(s, ctx.ward);
       s = advanceClock(s, ctx.ward, Math.max(60, nt - s.liveT + 1));
-      if (s.paused && !s.over) s = { ...s, paused: false };
+      if (s.paused && !s.over) s = { ...s, dayHandoff: null, paused: false };
     }
     commitState(s, true);
   };

@@ -97,13 +97,17 @@ export class GameHUD {
   onRunCypher:     ((query: string) => void) | null = null;
   onCypherPreset:  ((preset: CypherPresetId) => void) | null = null;
   onClearQuery3D:  (() => void) | null = null;
+  onReleaseQuarantine: ((personId: number) => void) | null = null;
+  onDismissDayHandoff: (() => void) | null = null;
 
   private hudEl: HTMLElement;
   private debriefEl: HTMLElement;
+  private dayModalEl: HTMLElement;
   private cypherOpen = false;
   private selectedPersonId: number | null = null;
   private lastCopiedAt = 0;
   private lastSyncedCypherKey = "";
+  private lastDayHandoffShown = 0;
 
   // Cached DOM refs
   private caseTitleEl!: HTMLElement;
@@ -122,6 +126,7 @@ export class GameHUD {
   private toastsEl!: HTMLElement;
   private tickerEl!: HTMLElement;
   private tickerTextEl!: HTMLElement;
+  private tickerResumeBtn!: HTMLButtonElement;
   private personCardEl!: HTMLElement;
   private cardSwab!: HTMLButtonElement;
   private cardQuar!: HTMLButtonElement;
@@ -142,9 +147,10 @@ export class GameHUD {
   private lastCliCmd = "";
   private debriefShownForOver = false;
 
-  constructor(hudEl: HTMLElement, debriefEl: HTMLElement) {
+  constructor(hudEl: HTMLElement, debriefEl: HTMLElement, dayModalEl: HTMLElement) {
     this.hudEl = hudEl;
     this.debriefEl = debriefEl;
+    this.dayModalEl = dayModalEl;
     this._mountHUD();
   }
 
@@ -224,6 +230,7 @@ export class GameHUD {
         <div class="dock-ticker tone-info" id="hud-banner">
           <span class="tk-dot"></span>
           <span id="hud-banner-text">Monitoring live ward shift…</span>
+          <button class="ticker-resume-btn" id="hud-resume-btn" style="display:none">Resume Shift ▶</button>
         </div>
         <div class="hud-dock">
           <button class="action-card card-swab" id="card-swab" title="Confirm Clean / Incubating / Contagious [1]">
@@ -296,6 +303,7 @@ ORDER BY total_s DESC LIMIT 6</textarea>
     this.toastsEl        = q("#hud-toasts");
     this.tickerEl        = q("#hud-banner");
     this.tickerTextEl    = q("#hud-banner-text");
+    this.tickerResumeBtn = q("#hud-resume-btn");
     this.personCardEl    = q("#hud-person-card");
     this.cardSwab        = q("#card-swab");
     this.cardQuar        = q("#card-quar");
@@ -362,13 +370,16 @@ ORDER BY total_s DESC LIMIT 6</textarea>
         }
       }, 1500);
     });
+    this.tickerResumeBtn.addEventListener("click", () => this.onTogglePlay?.());
   }
 
   setVisible(visible: boolean): void {
     this.hudEl.style.display = visible ? "block" : "none";
     if (!visible) {
       this.debriefEl.classList.remove("open");
+      this.dayModalEl.classList.remove("open");
       this.debriefShownForOver = false;
+      this.lastDayHandoffShown = 0;
       this.selectedPersonId = null;
     }
   }
@@ -380,7 +391,9 @@ ORDER BY total_s DESC LIMIT 6</textarea>
 
   resetDebriefFlag(): void {
     this.debriefShownForOver = false;
+    this.lastDayHandoffShown = 0;
     this.debriefEl.classList.remove("open");
+    this.dayModalEl.classList.remove("open");
   }
 
   setCypherError(msg: string | null): void {
@@ -465,6 +478,8 @@ ORDER BY total_s DESC LIMIT 6</textarea>
     } else {
       this.tickerEl.style.display = "none";
     }
+    const showInlineResume = state.paused && !state.over && !state.dayHandoff && (!tutStep || tutStep.step === 4);
+    this.tickerResumeBtn.style.display = showInlineResume ? "inline-flex" : "none";
 
     this.countSwab.textContent  = String(state.budget.swabs);
     this.countQuar.textContent  = String(state.budget.quarantines);
@@ -510,11 +525,59 @@ ORDER BY total_s DESC LIMIT 6</textarea>
     }
 
     this._renderPersonCard(state, ward);
+    this._renderDayHandoff(state);
 
     if (state.over && !state.replayMode && !this.debriefShownForOver) {
       this.debriefShownForOver = true;
       this.showDebrief(state, ward);
     }
+  }
+
+  private _renderDayHandoff(state: GameState): void {
+    const dh = state.dayHandoff;
+    if (!dh || state.over) {
+      this.dayModalEl.classList.remove("open");
+      return;
+    }
+    if (this.lastDayHandoffShown === dh.day && this.dayModalEl.classList.contains("open")) return;
+    this.lastDayHandoffShown = dh.day;
+
+    const pills: string[] = [];
+    if (dh.swabsAdded > 0)  pills.push(`<span class="resupply-pill">+${dh.swabsAdded} Rapid Swabs</span>`);
+    if (dh.quarAdded > 0)   pills.push(`<span class="resupply-pill">+${dh.quarAdded} Quarantine Bed</span>`);
+    if (dh.tracesAdded > 0) pills.push(`<span class="resupply-pill">+${dh.tracesAdded} Graph Trace</span>`);
+    if (!pills.length)      pills.push(`<span class="resupply-pill">Supplies at Full Capacity</span>`);
+
+    this.dayModalEl.innerHTML = `
+      <div class="dossier-card" style="width:460px">
+        <div class="dossier-head">
+          <div class="dossier-title-wrap">
+            <span class="dossier-kicker">${escapeHtml(state.mission.title)} · Morning Shift</span>
+            <div class="dossier-title">Day ${dh.day} Shift Handoff</div>
+          </div>
+          <span class="rank-badge" style="background:var(--cyan);color:#092129">00:00</span>
+        </div>
+        <div class="dossier-body">
+          <div class="handoff-stats">
+            <div class="metric"><span class="metric-val val-coral">${dh.detectedCount}</span><span class="metric-lbl">Detected</span></div>
+            <div class="metric"><span class="metric-val val-mint">${dh.avertedCount}</span><span class="metric-lbl">Averted</span></div>
+            <div class="metric"><span class="metric-val val-gold">${dh.isolatedCount}</span><span class="metric-lbl">Isolated</span></div>
+          </div>
+          <div>
+            <div class="dossier-kicker" style="margin-bottom:6px">Morning Shift Resupply</div>
+            <div class="resupply-row">${pills.join("")}</div>
+          </div>
+          <div class="debrief-btns">
+            <button class="dbtn dbtn-primary" id="day-start-btn">Begin Day ${dh.day} Shift</button>
+          </div>
+        </div>
+      </div>
+    `;
+    this.dayModalEl.classList.add("open");
+    this.dayModalEl.querySelector("#day-start-btn")!.addEventListener("click", () => {
+      this.dayModalEl.classList.remove("open");
+      this.onDismissDayHandoff?.();
+    });
   }
 
   private _renderCypherTable(rows: Record<string, unknown>[]): void {
@@ -558,6 +621,10 @@ ORDER BY total_s DESC LIMIT 6</textarea>
     const contacts = (ward.adj.get(id) ?? []).filter(c => c.start <= state.liveT && c.end >= state.liveT - 86_400);
     const partners = new Set(contacts.map(c => (c.a === id ? c.b : c.a))).size;
 
+    const quarBtnHtml = qT !== undefined
+      ? `<button class="pcard-btn quar" data-act="release">Release</button>`
+      : `<button class="pcard-btn quar" data-act="quarantine" ${state.budget.quarantines <= 0 ? "disabled" : ""}>Isolate</button>`;
+
     this.personCardEl.classList.add("open");
     this.personCardEl.innerHTML = `
       <div class="pcard-head">
@@ -566,16 +633,17 @@ ORDER BY total_s DESC LIMIT 6</textarea>
       </div>
       <div class="pcard-meta">${partners} ward contact${partners === 1 ? "" : "s"} in last 24 h</div>
       <div class="pcard-actions">
-        <button class="pcard-btn swab" data-act="swab" ${state.budget.swabs <= 0 ? "disabled" : ""}>Swab</button>
+        <button class="pcard-btn swab" data-act="swab" ${state.budget.swabs <= 0 || isDet ? "disabled" : ""}>Swab</button>
         <button class="pcard-btn trc"  data-act="trace" ${state.budget.traces <= 0 ? "disabled" : ""}>Trace</button>
-        <button class="pcard-btn quar" data-act="quarantine" ${state.budget.quarantines <= 0 || qT !== undefined ? "disabled" : ""}>Isolate</button>
+        ${quarBtnHtml}
       </div>
     `;
 
     this.personCardEl.querySelectorAll<HTMLButtonElement>(".pcard-btn").forEach(btn => {
       btn.addEventListener("click", () => {
-        const act = btn.dataset.act as Exclude<ToolId, null>;
-        this.onQuickAction?.(id, act);
+        const act = btn.dataset.act!;
+        if (act === "release") this.onReleaseQuarantine?.(id);
+        else this.onQuickAction?.(id, act as Exclude<ToolId, null>);
       });
     });
   }

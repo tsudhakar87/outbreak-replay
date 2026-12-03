@@ -152,6 +152,16 @@ export interface CypherLogEntry {
   rows?: Record<string, unknown>[];
 }
 
+export interface DayHandoff {
+  day: number;
+  swabsAdded: number;
+  quarAdded: number;
+  tracesAdded: number;
+  detectedCount: number;
+  avertedCount: number;
+  isolatedCount: number;
+}
+
 export interface GameState {
   outbreak: Outbreak;
   mission: MissionMeta;
@@ -188,8 +198,10 @@ export interface GameState {
   replayMode: boolean;
   /** Last executed Relate Cypher query for the collapsible explorer drawer */
   lastCypher: CypherLogEntry | null;
-  /** Day index last granted a daily swab refresh */
+  /** Day index last granted a daily shift resupply */
   lastRefreshDay: number;
+  /** Pending Morning Shift Handoff modal when crossing into a new day */
+  dayHandoff: DayHandoff | null;
 }
 
 // ─── Worker message protocol ──────────────────────────────────────────────────

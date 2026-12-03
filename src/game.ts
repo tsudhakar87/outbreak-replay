@@ -230,9 +230,9 @@ export function buildMissionMeta(outbreak: Outbreak, ward: Ward): MissionMeta {
     firstAlertT,
     detectDelay,
     budgets: {
-      swabs: 6,
-      quarantines: hubs >= 2 ? 3 : 2,
-      traces: 4,
+      swabs: 8,
+      quarantines: hubs >= 2 ? 4 : 3,
+      traces: 5,
     },
   };
 }
@@ -284,7 +284,7 @@ export function initialState(outbreak: Outbreak, ward: Ward): GameState {
     alerts,
     banner: {
       text: isTut
-        ? "Step 1/4: Click Relate Graph Trace [3], then click POSITIVE Patient #9003 to trace backward."
+        ? "Step 1/4: Click Relate Graph Trace [3], then click Patient #9003."
         : "Monitoring live ward shift… awaiting lab alerts.",
       tone: isTut ? "alert" : "info",
     },
@@ -292,6 +292,7 @@ export function initialState(outbreak: Outbreak, ward: Ward): GameState {
     replayMode: false,
     lastCypher: null,
     lastRefreshDay: Math.floor(mission.startT / 86_400),
+    dayHandoff: null,
   };
 }
 
@@ -427,6 +428,10 @@ export function nextEventTime(state: GameState, ward: Ward): number {
       nextT = e.t;
     }
   }
+  const nextMidnight = (state.lastRefreshDay + 1) * 86_400;
+  if (nextMidnight > liveT && nextMidnight < nextT && nextMidnight < mission.endT) {
+    nextT = nextMidnight;
+  }
   return nextT;
 }
 
@@ -434,6 +439,20 @@ export function nextEventTime(state: GameState, ward: Ward): number {
 
 function pushAlert(alerts: AlertEvent[], evt: AlertEvent): AlertEvent[] {
   return [evt, ...alerts].slice(0, 8);
+}
+
+export function dismissDayHandoff(state: GameState): GameState {
+  if (!state.dayHandoff) return state;
+  return {
+    ...state,
+    dayHandoff: null,
+    paused: false,
+    viewT: state.liveT,
+    banner: {
+      text: `Day ${state.dayHandoff.day} shift active — monitoring ward contacts.`,
+      tone: "info",
+    },
+  };
 }
 
 export function advanceClock(
@@ -456,13 +475,8 @@ export function advanceClock(
   let banner = state.banner;
   let budget = state.budget;
   let lastRefreshDay = state.lastRefreshDay;
+  let dayHandoff = state.dayHandoff;
   let over = false;
-
-  const newDay = Math.floor(targetT / 86_400);
-  if (newDay > lastRefreshDay) {
-    budget = { ...budget, swabs: Math.min(8, budget.swabs + 1) };
-    lastRefreshDay = newDay;
-  }
 
   for (const e of outcomes.avertedEdges) {
     const key = edgeKey(e);
@@ -498,7 +512,36 @@ export function advanceClock(
   }
   pendingAlerts.sort((a, b) => a.t - b.t);
 
-  if (pendingAlerts.length > 0) {
+  const nextMidnight = (lastRefreshDay + 1) * 86_400;
+  const crossedNewDay = nextMidnight <= targetT && nextMidnight < mission.endT;
+  const firstAlertBeforeMidnight = pendingAlerts.length > 0 && pendingAlerts[0].t < nextMidnight;
+
+  if (crossedNewDay && !firstAlertBeforeMidnight) {
+    const newDayIdx = lastRefreshDay + 1;
+    nextLiveT = Math.max(state.liveT, nextMidnight);
+    const nextSwabs = Math.min(10, budget.swabs + 2);
+    const nextQuar  = Math.min(5, budget.quarantines + 1);
+    const nextTrace = Math.min(6, budget.traces + 1);
+    const swabsAdded  = nextSwabs - budget.swabs;
+    const quarAdded   = nextQuar - budget.quarantines;
+    const tracesAdded = nextTrace - budget.traces;
+    budget = { swabs: nextSwabs, quarantines: nextQuar, traces: nextTrace };
+    lastRefreshDay = newDayIdx;
+    paused = true;
+    dayHandoff = {
+      day: newDayIdx + 1,
+      swabsAdded,
+      quarAdded,
+      tracesAdded,
+      detectedCount: detected.size,
+      avertedCount: poppedAverted.size,
+      isolatedCount: state.quarantined.size,
+    };
+    banner = {
+      text: `Day ${newDayIdx + 1} Morning Shift Handoff — supplies refreshed!`,
+      tone: "info",
+    };
+  } else if (pendingAlerts.length > 0) {
     const first = pendingAlerts[0];
     nextLiveT = Math.max(state.liveT, first.t);
     detected = new Map(state.detected);
@@ -544,6 +587,7 @@ export function advanceClock(
     banner,
     budget,
     lastRefreshDay,
+    dayHandoff,
     over,
   };
 }
@@ -567,6 +611,17 @@ export function applySwab(
   cypherEntry: CypherLogEntry,
 ): GameState {
   if (state.over || state.budget.swabs <= 0) return state;
+  const p = ward.byId.get(personId)!;
+  if (state.detected.has(personId)) {
+    return {
+      ...state,
+      activeTool: null,
+      banner: {
+        text: `${ROLE_LABEL[p.role]} #${p.id} is already confirmed POSITIVE — no swab used! Run Relate Trace [3] instead.`,
+        tone: "info",
+      },
+    };
+  }
   const outcomes = computeTimelineOutcomes(ward, state.outbreak, state.quarantined);
   const actualInfAt = outcomes.infectedAt.has(personId) ? infectedAtFromDb : null;
   const status = clinicalStatusAt(actualInfAt, state.liveT);
@@ -574,7 +629,6 @@ export function applySwab(
   const swabbed = new Map(state.swabbed);
   swabbed.set(personId, { personId, status, atT: state.liveT, infectedAt: actualInfAt });
 
-  const p = ward.byId.get(personId)!;
   const msg =
     status === "clean"
       ? `Swab ${ROLE_LABEL[p.role]} #${p.id}: CLEAN at ${fmtShort(state.liveT)}.`
@@ -651,7 +705,14 @@ export function applyQuarantine(
   quarantined.set(personId, state.liveT);
 
   const p = ward.byId.get(personId)!;
-  const msg = `${ROLE_LABEL[p.role]} #${p.id} isolated in Quarantine Room at ${fmtShort(state.liveT)}. Hit Play to see the impact!`;
+  const isCleanSwab = state.swabbed.get(personId)?.status === "clean";
+  const isTut = state.outbreak.id === TUTORIAL_OUTBREAK_ID;
+  const suffix = isCleanSwab
+    ? " (Swabbed CLEAN — click Release anytime to free this bed.)"
+    : isTut
+      ? " Click Play (or Next) to watch AVERTED shields pop!"
+      : " Resuming live shift…";
+  const msg = `${ROLE_LABEL[p.role]} #${p.id} isolated at ${fmtShort(state.liveT)}.${suffix}`;
 
   const clearTrace =
     state.traceOverlay &&
@@ -664,13 +725,40 @@ export function applyQuarantine(
     quarantined,
     activeTool: null,
     traceOverlay: clearTrace ? null : state.traceOverlay,
-    banner: { text: msg, tone: "success" },
+    banner: { text: msg, tone: isCleanSwab ? "info" : "success" },
     alerts: pushAlert(state.alerts, {
       id: `q-${personId}-${state.liveT}`,
       t: state.liveT,
       personId,
       kind: "contained",
       message: `Quarantined ${ROLE_LABEL[p.role]} #${p.id} (${fmtShort(state.liveT)})`,
+    }),
+  };
+}
+
+export function releaseQuarantine(
+  state: GameState,
+  ward: Ward,
+  personId: number,
+): GameState {
+  if (state.over || !state.quarantined.has(personId)) return state;
+  const quarantined = new Map(state.quarantined);
+  quarantined.delete(personId);
+  const p = ward.byId.get(personId)!;
+  return {
+    ...state,
+    budget: { ...state.budget, quarantines: state.budget.quarantines + 1 },
+    quarantined,
+    banner: {
+      text: `Released ${ROLE_LABEL[p.role]} #${p.id} from Isolation — quarantine bed freed (+1).`,
+      tone: "info",
+    },
+    alerts: pushAlert(state.alerts, {
+      id: `rel-${personId}-${state.liveT}`,
+      t: state.liveT,
+      personId,
+      kind: "contained",
+      message: `Released ${ROLE_LABEL[p.role]} #${p.id} — bed freed`,
     }),
   };
 }

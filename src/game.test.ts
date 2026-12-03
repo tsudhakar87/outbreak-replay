@@ -220,4 +220,54 @@ describe("Live Shift Commander Engine (all 5 real missions + multi-hop + sandbox
     expect(bench.directOnlyCases).toBe(6);
     expect(bench.rank).toBe("Gold");
   });
+
+  it("guards against swabbing confirmed positives, refunds released quarantine beds, and triggers Morning Shift Handoff on new day", async () => {
+    const { releaseQuarantine, dismissDayHandoff } = await import("./game.js");
+    const ob2 = ward.outbreaks.find(o => o.id === "ob-2")!;
+    let s = initialState(ob2, ward);
+    expect(s.budget.swabs).toBe(8);
+    expect(s.budget.quarantines).toBeGreaterThanOrEqual(3);
+
+    // Advance to first positive alert
+    s = advanceClock(s, ward, s.mission.firstAlertT - s.liveT + 10);
+    const firstPos = s.mission.firstAlertPerson;
+    expect(s.detected.has(firstPos)).toBe(true);
+
+    // Swabbing an already-detected POSITIVE should NOT consume a swab
+    const swabsBefore = s.budget.swabs;
+    s = applySwab(s, ward, firstPos, s.mission.firstAlertT - 1000, dummyCypher);
+    expect(s.budget.swabs).toBe(swabsBefore);
+
+    // Quarantine + Release refunds the isolation bed
+    const quarBefore = s.budget.quarantines;
+    s = applyQuarantine(s, ward, firstPos);
+    expect(s.budget.quarantines).toBe(quarBefore - 1);
+    expect(s.quarantined.has(firstPos)).toBe(true);
+    s = releaseQuarantine(s, ward, firstPos);
+    expect(s.budget.quarantines).toBe(quarBefore);
+    expect(s.quarantined.has(firstPos)).toBe(false);
+
+    // Advance across midnight into next day -> Morning Shift Handoff + resupply
+    s = { ...s, paused: false, budget: { swabs: 3, quarantines: 1, traces: 2 } };
+    let sawHandoff = false;
+    let guard = 0;
+    while (!s.over && guard++ < 40) {
+      const nt = nextEventTime(s, ward);
+      s = advanceClock(s, ward, Math.max(60, nt - s.liveT + 1));
+      if (s.dayHandoff) {
+        sawHandoff = true;
+        expect(s.paused).toBe(true);
+        expect(s.dayHandoff.swabsAdded).toBe(2);
+        expect(s.dayHandoff.quarAdded).toBe(1);
+        expect(s.budget.swabs).toBe(5);
+        expect(s.budget.quarantines).toBe(2);
+        s = dismissDayHandoff(s);
+        expect(s.dayHandoff).toBeNull();
+        expect(s.paused).toBe(false);
+        break;
+      }
+      if (s.paused && !s.over) s = { ...s, paused: false };
+    }
+    expect(sawHandoff).toBe(true);
+  });
 });

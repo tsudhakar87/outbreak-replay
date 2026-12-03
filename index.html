@@ -358,6 +358,14 @@
     .dock-ticker.tone-success .tk-dot { background: var(--mint); }
     .dock-ticker.tone-info    { border-color: var(--border); color: var(--cream); }
     .dock-ticker.tone-info .tk-dot { background: var(--gold); }
+    .ticker-resume-btn {
+      margin-left: 6px; padding: 2px 9px; border-radius: 6px;
+      background: var(--gold); border: 1px solid #ffe399; color: #261904;
+      font-family: var(--font-display); font-size: 10.5px; font-weight: 700;
+      cursor: pointer; white-space: nowrap; flex-shrink: 0;
+      box-shadow: 0 1px 0 #8a6416;
+    }
+    .ticker-resume-btn:hover { background: #ffd269; }
 
     .hud-dock {
       display: flex; align-items: flex-end; gap: 11px;
@@ -628,14 +636,28 @@
     .ms-extra-btn.sandbox:hover { border-color: var(--coral); color: #ff9c9c; }
     .ms-footer { font-size: 10.5px; color: var(--muted); text-align: center; }
 
-    /* ── Clinical Dossier Modals (Debrief & Evidence Lab) ─────────────────── */
-    #debrief-modal, #evidence-modal {
+    /* ── Clinical Dossier Modals (Debrief, Evidence Lab & Morning Shift) ── */
+    #debrief-modal, #evidence-modal, #day-modal {
       position: absolute; inset: 0; z-index: 38;
       display: none; align-items: center; justify-content: center;
       background: rgba(10, 16, 29, 0.8); padding: 20px;
     }
-    #debrief-modal.open, #evidence-modal.open { display: flex; }
+    #debrief-modal.open, #evidence-modal.open, #day-modal.open { display: flex; }
     #evidence-modal { z-index: 42; }
+    #day-modal { z-index: 36; }
+
+    .resupply-row { display: flex; flex-wrap: wrap; gap: 7px; }
+    .resupply-pill {
+      display: inline-flex; align-items: center; gap: 5px;
+      padding: 5px 10px; border-radius: 8px;
+      background: #142f26; border: 1px solid #2d7a55; color: #9df0c6;
+      font-family: var(--font-mono); font-size: 11px; font-weight: 700;
+    }
+    .handoff-stats {
+      display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px;
+      background: var(--surface-deep); border: 1px solid var(--border);
+      border-radius: 9px; padding: 10px 12px;
+    }
 
     .dossier-card {
       width: 560px; max-width: 100%;
@@ -731,6 +753,7 @@
     <div id="hud"></div>
     <div id="sandbox-bar"></div>
     <div id="mission-select"></div>
+    <div id="day-modal"></div>
     <div id="debrief-modal"></div>
     <div id="evidence-modal"></div>
   </div>
