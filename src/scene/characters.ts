@@ -273,17 +273,17 @@ export class CharacterLayer {
       p.role === "PAT" ? GOWN_TONES[p.id % GOWN_TONES.length] :
                          (p.id % 2 === 0 ? 0xdba044 : 0xcf8c3a);
     const botColor =
-      p.role === "NUR" ? 0x308573 :
-      p.role === "MED" ? 0x3e5169 :
-      p.role === "PAT" ? 0x5d90c4 :
-                         0x354254;
+      p.role === "NUR" ? 0x3db598 :
+      p.role === "MED" ? 0x3a4c63 :
+      p.role === "PAT" ? skin :
+                         0x473a2c;
     const shoeColor =
       p.role === "PAT" ? 0xe6c385 :
       p.role === "NUR" ? 0xf2f7f5 :
-                         0x2c3442;
+                         0x3c2c22;
 
-    const matTop  = flatMat(topColor, 0.64);
-    const matBot  = flatMat(botColor, 0.72);
+    const matTop  = flatMat(topColor, 0.62);
+    const matBot  = flatMat(botColor, 0.7);
     const matShoe = flatMat(shoeColor, 0.65);
 
     // ── Ground shadow ─────────────────────────────────────────────────────────
@@ -292,74 +292,97 @@ export class CharacterLayer {
     shadow.position.y = 0.04;
     root.add(shadow);
 
-    // ── Articulated Legs (hip pivots at y = 0.44) ─────────────────────────────
+    // ── Articulated Legs (hip pivots at y = 0.48) ─────────────────────────────
     const makeLeg = (xOff: number): THREE.Group => {
       const piv = new THREE.Group();
-      piv.position.set(xOff, 0.44, 0);
+      piv.position.set(xOff, 0.48, 0);
       const leg = new THREE.Mesh(GEO_LEG, matBot);
-      leg.position.y = -0.18;
+      leg.scale.y = 1.12;
+      leg.position.y = -0.20;
       leg.castShadow = true;
       const shoe = new THREE.Mesh(GEO_SHOE, matShoe);
-      shoe.position.set(0, -0.37, 0.045);
+      shoe.position.set(0, -0.41, 0.045);
       shoe.castShadow = true;
       piv.add(leg, shoe);
       return piv;
     };
-    const legL = makeLeg(-0.11);
-    const legR = makeLeg(0.11);
+    const legL = makeLeg(-0.105);
+    const legR = makeLeg(0.105);
     body.add(legL, legR);
 
-    // ── Torso & Role Outfits ──────────────────────────────────────────────────
-    const torsoRadiusBot = p.role === "PAT" ? 0.30 : 0.25;
+    // ── Torso & Role Outfits (taller, clean-proportioned mockup silhouettes) ──
+    const torsoRadiusBot = p.role === "PAT" ? 0.32 : p.role === "MED" ? 0.27 : 0.24;
+    const torsoH = p.role === "PAT" ? 0.68 : p.role === "MED" ? 0.62 : 0.56;
     const torso = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.19, torsoRadiusBot, 0.56, 8),
+      new THREE.CylinderGeometry(0.185, torsoRadiusBot, torsoH, 8),
       matTop,
     );
-    torso.position.y = 0.71;
+    torso.position.y = p.role === "PAT" ? 0.68 : p.role === "MED" ? 0.72 : 0.74;
     torso.castShadow = true;
     body.add(torso);
 
-    // Role-specific chest accents
+    // Role-specific outfit details
     if (p.role === "NUR") {
-      // Crisp white V-collar + lanyard badge + waist pocket
-      const badge = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.13, 0.03), MAT_WHITE);
-      badge.position.set(0.1, 0.81, 0.21);
-      const badgeBar = new THREE.Mesh(new THREE.BoxGeometry(0.07, 0.03, 0.035), MAT_CORAL);
-      badgeBar.position.set(0.1, 0.84, 0.215);
-      const pocket = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.12, 0.03), flatMat(0x369682));
-      pocket.position.set(-0.08, 0.62, 0.23);
-      body.add(badge, badgeBar, pocket);
+      // Crisp V-neck scrub collar + ID badge + scrub hip pocket
+      const vNeck = new THREE.Mesh(new THREE.ConeGeometry(0.085, 0.14, 4), matSkin);
+      vNeck.rotation.x = Math.PI;
+      vNeck.position.set(0, 0.96, 0.145);
+      const badge = new THREE.Mesh(new THREE.BoxGeometry(0.095, 0.125, 0.03), MAT_WHITE);
+      badge.position.set(0.1, 0.84, 0.205);
+      const badgeBar = new THREE.Mesh(new THREE.BoxGeometry(0.068, 0.028, 0.035), MAT_CORAL);
+      badgeBar.position.set(0.1, 0.87, 0.21);
+      const pocket = new THREE.Mesh(new THREE.BoxGeometry(0.13, 0.11, 0.03), flatMat(0x2f947d));
+      pocket.position.set(-0.08, 0.65, 0.225);
+      body.add(vNeck, badge, badgeBar, pocket);
     } else if (p.role === "MED") {
-      // Colored shirt front peaking through white lab coat + iconic stethoscope + silver bell!
+      // Open knee-length white lab coat over teal/blue shirt + lapels + draped stethoscope!
       const shirtMat = flatMat(SHIRT_ACCENTS[p.id % SHIRT_ACCENTS.length], 0.65);
-      const shirt = new THREE.Mesh(new THREE.BoxGeometry(0.13, 0.44, 0.06), shirtMat);
-      shirt.position.set(0, 0.74, 0.185);
+      const shirt = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.50, 0.07), shirtMat);
+      shirt.position.set(0, 0.76, 0.175);
+      // Left & right coat skirt panels + angled collar lapels
+      const flapGeo = new THREE.BoxGeometry(0.13, 0.34, 0.20);
+      const flapL = new THREE.Mesh(flapGeo, matTop);
+      flapL.position.set(-0.145, 0.44, 0.02);
+      const flapR = new THREE.Mesh(flapGeo, matTop);
+      flapR.position.set(0.145, 0.44, 0.02);
+      const lapelGeo = new THREE.BoxGeometry(0.075, 0.22, 0.045);
+      const lapelL = new THREE.Mesh(lapelGeo, MAT_WHITE);
+      lapelL.position.set(-0.09, 0.88, 0.205);
+      lapelL.rotation.z = -0.18;
+      const lapelR = new THREE.Mesh(lapelGeo, MAT_WHITE);
+      lapelR.position.set(0.09, 0.88, 0.205);
+      lapelR.rotation.z = 0.18;
       const steth = new THREE.Mesh(
         new THREE.TorusGeometry(0.165, 0.028, 6, 14, Math.PI * 1.15),
         MAT_GLASS,
       );
-      steth.position.set(0, 0.94, 0.04);
+      steth.position.set(0, 0.98, 0.04);
       steth.rotation.x = Math.PI * 0.38;
       steth.rotation.z = -0.22;
       const bell = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.045, 0.025, 8), MAT_SILVER);
       bell.rotation.x = Math.PI / 2;
-      bell.position.set(0.11, 0.75, 0.225);
-      body.add(shirt, steth, bell);
+      bell.position.set(0.11, 0.79, 0.225);
+      body.add(shirt, flapL, flapR, lapelL, lapelR, steth, bell);
     } else if (p.role === "ADM") {
-      // Crisp white shirt triangle + necktie under ochre blazer!
+      // Warm ochre collared coat over white shirt + necktie
+      const coatHem = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.27, 0.24, 8), matTop);
+      coatHem.position.set(0, 0.42, 0);
       const shirt = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.34, 0.05), MAT_WHITE);
-      shirt.position.set(0, 0.79, 0.19);
+      shirt.position.set(0, 0.82, 0.19);
       const tieMat = flatMat(p.id % 2 === 0 ? 0xb53847 : 0x2c4a75, 0.5);
       const tie = new THREE.Mesh(new THREE.ConeGeometry(0.042, 0.24, 4), tieMat);
       tie.rotation.x = Math.PI;
-      tie.position.set(0, 0.76, 0.22);
-      body.add(shirt, tie);
+      tie.position.set(0, 0.79, 0.22);
+      body.add(coatHem, shirt, tie);
     } else {
-      // Patient gown soft collar trim
+      // Flared pastel hospital gown soft collar trim + subtle gown hem band
       const collar = new THREE.Mesh(new THREE.TorusGeometry(0.16, 0.032, 6, 10), MAT_WHITE);
       collar.rotation.x = Math.PI / 2;
-      collar.position.set(0, 0.96, 0);
-      body.add(collar);
+      collar.position.set(0, 1.0, 0);
+      const hem = new THREE.Mesh(new THREE.TorusGeometry(0.305, 0.024, 6, 10), MAT_WHITE);
+      hem.rotation.x = Math.PI / 2;
+      hem.position.set(0, 0.36, 0);
+      body.add(collar, hem);
     }
 
     // ── Articulated Arms (shoulder pivots at y = 0.93) + Fun Handheld Props ───
