@@ -200,6 +200,20 @@ export class WardScene {
         highlights.set(id, "quarantined");
       }
     }
+    if (state.activeTool && !state.over) {
+      const toolKind: HighlightKind =
+        state.activeTool === "swab" ? "clean" :
+        state.activeTool === "quarantine" ? "likely-source" :
+        "exposed";
+      for (const [id] of frame.poses) {
+        if (!highlights.has(id)) {
+          if (state.activeTool === "quarantine" && state.quarantined.has(id)) continue;
+          if (state.activeTool === "swab" && state.detected.has(id)) continue;
+          highlights.set(id, toolKind);
+        }
+      }
+    }
+    this.renderer.domElement.style.cursor = state.activeTool && !state.over ? "crosshair" : "";
 
     this.characters.setTargets(frame.poses, highlights, snap);
     this.overlays.sync(state, this.ward, this.characters, frame.activePairs, snap);

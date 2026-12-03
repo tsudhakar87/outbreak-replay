@@ -302,7 +302,7 @@ export class OverlayLayer {
     quarantineCenter: THREE.Vector3,
     hoveredId: number | null,
   ): void {
-    const htmls: string[] = [];
+    const pins: { x: number; y: number; cls: string; attrs: string; inner: string; priority: number }[] = [];
 
     const project = (wp: THREE.Vector3) => {
       const p = wp.clone().project(camera);
@@ -313,35 +313,7 @@ export class OverlayLayer {
       };
     };
 
-    // 1. Quarantine padlock badge when occupied
-    const activeQ = [...state.quarantined.values()].filter(t => t <= state.viewT).length;
-    if (activeQ > 0) {
-      const p = project(quarantineCenter.clone().add(new THREE.Vector3(0, 3.65, 0)));
-      if (!p.behind) {
-        htmls.push(
-          `<div class="scene-pin" style="left:${p.x}px;top:${p.y}px"><div class="pin pin-lock"><svg width="11" height="11" viewBox="0 0 24 24" fill="currentColor"><path d="M18 10h-1V7a5 5 0 00-10 0v3H6a2 2 0 00-2 2v8a2 2 0 002 2h12a2 2 0 002-2v-8a2 2 0 00-2-2zm-8-3a3 3 0 016 0v3h-6V7z"/></svg>ISOLATION (${activeQ})</div></div>`,
-        );
-      }
-    }
-
-    // 2. Trace ribbon timestamp labels
-    for (const rl of this.ribbonLabels) {
-      const p = project(rl.pos);
-      if (!p.behind) {
-        htmls.push(`<div class="scene-pin" style="left:${p.x}px;top:${p.y}px">${rl.html}</div>`);
-      }
-    }
-
-    // 3. Averted shields (cap visible to keep screen crisp)
-    const shownAverted = this.avertedLabels.slice(-8);
-    for (const al of shownAverted) {
-      const p = project(al.pos);
-      if (!p.behind) {
-        htmls.push(`<div class="scene-pin" style="left:${p.x}px;top:${p.y}px">${al.html}</div>`);
-      }
-    }
-
-    // 4. High-signal person badges (POSITIVE, INCUBATING, LIKELY SOURCE)
+    // 1. High-signal person badges first (highest priority so they stay closest to the character)
     const labeledIds = new Set<number>();
     const topSrcId = state.traceOverlay?.topSourceId ?? null;
 
@@ -352,11 +324,10 @@ export class OverlayLayer {
         if (!p.behind) {
           const cases = state.traceOverlay!.topSourceCases;
           const person = ward.byId.get(topSrcId)!;
-          htmls.push(
-            `<div class="scene-pin scene-pin-clickable" data-person-id="${topSrcId}" style="left:${p.x}px;top:${p.y}px">` +
-            `<div class="pin pin-source"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="4"/><circle cx="12" cy="12" r="1" fill="currentColor"/></svg>LIKELY SOURCE · ${ROLE_LABEL[person.role]} #${topSrcId} (${cases} case${cases > 1 ? "s" : ""})</div>` +
-            `</div>`,
-          );
+          pins.push({
+            x: p.x, y: p.y, cls: "scene-pin scene-pin-clickable", attrs: `data-person-id="${topSrcId}"`, priority: 1,
+            inner: `<div class="pin pin-source"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="4"/><circle cx="12" cy="12" r="1" fill="currentColor"/></svg>LIKELY SOURCE · ${ROLE_LABEL[person.role]} #${topSrcId} (${cases} case${cases > 1 ? "s" : ""})</div>`,
+          });
           labeledIds.add(topSrcId);
         }
       }
@@ -369,11 +340,10 @@ export class OverlayLayer {
       const p = project(wp);
       if (!p.behind) {
         const person = ward.byId.get(id)!;
-        htmls.push(
-          `<div class="scene-pin scene-pin-clickable" data-person-id="${id}" style="left:${p.x}px;top:${p.y}px">` +
-          `<div class="pin pin-positive">POSITIVE · ${ROLE_LABEL[person.role]} #${id}</div>` +
-          `</div>`,
-        );
+        pins.push({
+          x: p.x, y: p.y, cls: "scene-pin scene-pin-clickable", attrs: `data-person-id="${id}"`, priority: 1,
+          inner: `<div class="pin pin-positive">POSITIVE · ${ROLE_LABEL[person.role]} #${id}</div>`,
+        });
         labeledIds.add(id);
       }
     }
@@ -392,16 +362,15 @@ export class OverlayLayer {
           rec.status === "clean"      ? "CLEAN" :
           rec.status === "incubating" ? "INCUBATING" :
                                         "CONTAGIOUS";
-        htmls.push(
-          `<div class="scene-pin scene-pin-clickable" data-person-id="${id}" style="left:${p.x}px;top:${p.y}px">` +
-          `<div class="pin ${cls}">${tag} · #${id}</div>` +
-          `</div>`,
-        );
+        pins.push({
+          x: p.x, y: p.y, cls: "scene-pin scene-pin-clickable", attrs: `data-person-id="${id}"`, priority: 2,
+          inner: `<div class="pin ${cls}">${tag} · #${id}</div>`,
+        });
         labeledIds.add(id);
       }
     }
 
-    // 4b. Cypher Explorer query-hit badges (capped to top 8 for cleanliness)
+    // 2. Cypher Explorer query-hit badges (capped to top 8)
     let qShown = 0;
     for (const id of state.queryHighlights) {
       if (labeledIds.has(id) || qShown >= 8) continue;
@@ -410,17 +379,43 @@ export class OverlayLayer {
       const p = project(wp);
       if (!p.behind) {
         const person = ward.byId.get(id)!;
-        htmls.push(
-          `<div class="scene-pin scene-pin-clickable" data-person-id="${id}" style="left:${p.x}px;top:${p.y}px">` +
-          `<div class="pin pin-query"><svg width="11" height="11" viewBox="0 0 24 24" fill="currentColor"><path d="M13 2L4 14h7l-1 8 9-12h-7l1-8z"/></svg>${ROLE_LABEL[person.role]} #${id}</div>` +
-          `</div>`,
-        );
+        pins.push({
+          x: p.x, y: p.y, cls: "scene-pin scene-pin-clickable", attrs: `data-person-id="${id}"`, priority: 2,
+          inner: `<div class="pin pin-query"><svg width="11" height="11" viewBox="0 0 24 24" fill="currentColor"><path d="M13 2L4 14h7l-1 8 9-12h-7l1-8z"/></svg>${ROLE_LABEL[person.role]} #${id}</div>`,
+        });
         labeledIds.add(id);
         qShown++;
       }
     }
 
-    // 5. Hovered character tooltip (offset higher if already labeled so pills never collide)
+    // 3. Quarantine padlock badge
+    const activeQ = [...state.quarantined.values()].filter(t => t <= state.viewT).length;
+    if (activeQ > 0) {
+      const p = project(quarantineCenter.clone().add(new THREE.Vector3(0, 3.65, 0)));
+      if (!p.behind) {
+        pins.push({
+          x: p.x, y: p.y, cls: "scene-pin", attrs: "", priority: 2,
+          inner: `<div class="pin pin-lock"><svg width="11" height="11" viewBox="0 0 24 24" fill="currentColor"><path d="M18 10h-1V7a5 5 0 00-10 0v3H6a2 2 0 00-2 2v8a2 2 0 002 2h12a2 2 0 002-2v-8a2 2 0 00-2-2zm-8-3a3 3 0 016 0v3h-6V7z"/></svg>ISOLATION (${activeQ})</div>`,
+        });
+      }
+    }
+
+    // 4. Trace ribbon timestamp labels + Averted shields (lower priority -> nudge upward if colliding)
+    for (const rl of this.ribbonLabels) {
+      const p = project(rl.pos);
+      if (!p.behind) {
+        pins.push({ x: p.x, y: p.y, cls: "scene-pin", attrs: "", priority: 3, inner: rl.html });
+      }
+    }
+    const shownAverted = this.avertedLabels.slice(-8);
+    for (const al of shownAverted) {
+      const p = project(al.pos);
+      if (!p.behind) {
+        pins.push({ x: p.x, y: p.y, cls: "scene-pin", attrs: "", priority: 3, inner: al.html });
+      }
+    }
+
+    // 5. Hovered character tooltip
     if (hoveredId !== null) {
       const yOff = labeledIds.has(hoveredId) ? 2.85 : 2.15;
       const wp = characters.getWorldPos(hoveredId, yOff);
@@ -434,17 +429,31 @@ export class OverlayLayer {
             state.activeTool === "trace"      ? " · Click to Relate Trace" :
                                                 "";
           if (!labeledIds.has(hoveredId) || actionHint) {
-            htmls.push(
-              `<div class="scene-pin scene-pin-hover" style="left:${p.x}px;top:${p.y}px">` +
-              `<div class="pin pin-hover">${ROLE_LABEL[person.role]} #${hoveredId}${actionHint}</div>` +
-              `</div>`,
-            );
+            pins.push({
+              x: p.x, y: p.y, cls: "scene-pin scene-pin-hover", attrs: "", priority: 4,
+              inner: `<div class="pin pin-hover">${ROLE_LABEL[person.role]} #${hoveredId}${actionHint}</div>`,
+            });
           }
         }
       }
     }
 
-    const nextHtml = htmls.join("");
+    // Greedy vertical de-overlap so floating pills never stack directly on top of each other
+    const placed: { x: number; y: number }[] = [];
+    for (const pin of pins) {
+      let py = pin.y;
+      for (let guard = 0; guard < 5; guard++) {
+        const hit = placed.find(o => Math.abs(o.x - pin.x) < 126 && Math.abs(o.y - py) < 26);
+        if (!hit) break;
+        py = hit.y - 28;
+      }
+      pin.y = Math.max(84, py);
+      placed.push({ x: pin.x, y: pin.y });
+    }
+
+    const nextHtml = pins
+      .map(p => `<div class="${p.cls}" ${p.attrs} style="left:${p.x}px;top:${p.y}px">${p.inner}</div>`)
+      .join("");
     if (nextHtml !== this.lastPinsHtml) {
       this.lastPinsHtml = nextHtml;
       container.innerHTML = nextHtml;

@@ -88,8 +88,8 @@ function bindSceneCallbacks(ctx: AppCtx) {
     }
     if (!ctx.state) return;
     if (ctx.state.activeTool && !ctx.state.over) {
+      ctx.hud.setSelectedPerson(null, ctx.state, ctx.ward);
       void executeTool(id, ctx.state.activeTool);
-      ctx.hud.setSelectedPerson(id, ctx.state, ctx.ward);
     } else {
       sfx.playCard();
       ctx.hud.setSelectedPerson(id, ctx.state, ctx.ward);
@@ -280,10 +280,22 @@ function commitState(next: GameState, snapScene = false) {
   app.scene.sync(next, snapScene);
   app.hud.render(next, app.ward);
 
-  // Subtle reactive SFX on state transitions
-  if (prev) {
-    if (next.detected.size > prev.detected.size) sfx.playAlert();
-    else if (next.poppedAverted.size > prev.poppedAverted.size) sfx.playAverted();
+  // Subtle reactive SFX + auto-fading feedback pills on state transitions
+  if (prev && prev.investigationId === next.investigationId) {
+    if (next.detected.size > prev.detected.size) {
+      sfx.playAlert();
+      const added = next.detected.size - prev.detected.size;
+      app.hud.pushFxToast(`+${added} Positive Case Detected`, "positive");
+    } else if (next.poppedAverted.size > prev.poppedAverted.size) {
+      sfx.playAverted();
+      const added = next.poppedAverted.size - prev.poppedAverted.size;
+      app.hud.pushFxToast(`+${added} Transmission${added > 1 ? "s" : ""} Averted`, "averted");
+    }
+    if (next.quarantined.size > prev.quarantined.size) {
+      app.hud.pushFxToast("Isolated in Quarantine", "contained");
+    } else if (next.quarantined.size < prev.quarantined.size) {
+      app.hud.pushFxToast("Released · Quarantine Bed Freed", "contained");
+    }
     if (next.over && !prev.over) {
       const bench = evaluateBenchmark(next, app.ward);
       sfx.playVictory(bench.rank === "Gold");
@@ -384,6 +396,9 @@ async function executeTool(personId: number, tool: Exclude<ToolId, null>) {
       const swabStatus = next.swabbed.get(personId)?.status ?? "clean";
       sfx.playSwab(swabStatus !== "clean");
       commitState(next);
+      if (swabStatus === "clean") app.hud.pushFxToast(`#${personId} Swab: Clean`, "averted");
+      else if (swabStatus === "incubating") app.hud.pushFxToast(`#${personId} Swab: Incubating`, "contained");
+      else app.hud.pushFxToast(`#${personId} Swab: Contagious!`, "positive");
       // Write back (:Investigation)-[:SWABBED]->(:Person)
       void app.db.recordSwab(next.investigationId, personId, next.liveT, swabStatus).catch(() => {});
     } else if (tool === "trace") {
@@ -687,7 +702,20 @@ function wireEvents(ctx: AppCtx) {
   hud.onSelectTool = (tool: ToolId) => {
     if (!ctx.state) return;
     sfx.playCard();
+    hud.setSelectedPerson(null, ctx.state, ctx.ward);
     commitState(setActiveTool(ctx.state, tool));
+  };
+
+  hud.onCancelTool = () => {
+    if (!ctx.state) return;
+    sfx.playCard();
+    commitState({ ...ctx.state, activeTool: null });
+  };
+
+  hud.onClearTrace = () => {
+    if (!ctx.state) return;
+    sfx.playCard();
+    commitState({ ...ctx.state, traceOverlay: null }, true);
   };
 
   hud.onQuickAction = (personId: number, tool: Exclude<ToolId, null>) => {

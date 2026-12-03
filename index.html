@@ -156,21 +156,27 @@
       box-shadow: 0 3px 0 var(--bevel), 0 12px 26px rgba(0, 0, 0, 0.42);
     }
 
+    /* Unified Flex Top Bar (zero overlaps at every viewport width!) */
+    .hud-top-bar {
+      position: absolute; top: 0; left: 0; right: 0; z-index: 20;
+      display: flex; align-items: flex-start; justify-content: space-between;
+      gap: 10px; padding: 14px 16px; pointer-events: none;
+    }
+
     /* Top-Left Brand + Compact Settings Gear Menu */
     .hud-brand {
-      position: absolute; top: 16px; left: 18px;
-      display: flex; flex-direction: column; gap: 7px;
+      display: flex; flex-direction: column; gap: 6px; flex-shrink: 0;
     }
-    .brand-row { display: flex; align-items: center; gap: 9px; position: relative; }
+    .brand-row { display: flex; align-items: center; gap: 8px; position: relative; }
     .brand-title {
-      font-family: var(--font-display); font-size: 20px; font-weight: 700;
-      letter-spacing: 0.04em; line-height: 1;
+      font-family: var(--font-display); font-size: 19px; font-weight: 700;
+      letter-spacing: 0.04em; line-height: 1; white-space: nowrap;
       text-shadow: 0 2px 10px rgba(0, 0, 0, 0.45);
     }
     .brand-title span { color: var(--coral); }
 
     .gear-btn {
-      width: 30px; height: 30px; border-radius: 8px;
+      width: 29px; height: 29px; border-radius: 8px;
       background: var(--surface); border: 1.5px solid var(--border);
       color: var(--muted); cursor: pointer;
       display: inline-flex; align-items: center; justify-content: center;
@@ -180,8 +186,8 @@
     .gear-btn:hover, .gear-btn.open { background: var(--surface-hi); color: var(--cream); border-color: var(--border-hi); }
 
     .settings-menu {
-      position: absolute; top: 36px; left: 0; z-index: 32;
-      min-width: 210px; border-radius: 11px; padding: 6px;
+      position: absolute; top: 35px; left: 0; z-index: 32;
+      min-width: 214px; border-radius: 11px; padding: 6px;
       display: none; flex-direction: column; gap: 2px;
     }
     .settings-menu.open { display: flex; }
@@ -200,9 +206,9 @@
     .sm-item:hover { background: var(--surface-hi); }
     .sm-sep { height: 1px; background: var(--border); margin: 3px 4px; }
 
-    /* Quiet borderless role legend (zero pill clutter) */
+    /* Quiet borderless role legend */
     .role-legend {
-      display: flex; gap: 11px; font-size: 11px; font-weight: 600;
+      display: flex; gap: 10px; font-size: 11px; font-weight: 600;
       color: rgba(246, 239, 226, 0.72); padding-left: 2px;
       text-shadow: 0 1px 4px rgba(0, 0, 0, 0.6);
     }
@@ -215,31 +221,39 @@
     .dot-pat { background: #79b4e8; }
     .dot-adm { background: #d99f44; }
 
-    /* Top-Center Tactile CCTV Deck */
+    /* Center Compact CCTV Pill + Collapsible Rewind Scrubber */
+    .hud-center-col {
+      display: flex; flex-direction: column; align-items: center; gap: 7px;
+      pointer-events: none; flex: 0 1 auto; min-width: 0;
+    }
     .hud-cctv {
-      position: absolute; top: 14px; left: 50%; transform: translateX(-50%);
-      border-radius: 13px; padding: 8px 13px 9px;
+      border-radius: 12px; padding: 7px 11px;
       display: flex; flex-direction: column; gap: 7px;
-      min-width: 440px; max-width: 540px;
+      max-width: 100%; transition: border-color 0.15s, box-shadow 0.15s;
+    }
+    .hud-cctv.is-past {
+      border-color: var(--gold);
+      box-shadow: 0 3px 0 #59410d, 0 0 22px rgba(245, 196, 81, 0.25);
     }
     .cctv-top {
-      display: flex; align-items: center; justify-content: space-between; gap: 10px;
+      display: flex; align-items: center; justify-content: space-between; gap: 9px; flex-wrap: nowrap;
     }
     .cctv-controls { display: flex; align-items: center; gap: 5px; }
     .cctv-btn {
       background: var(--surface-hi); border: 1.5px solid var(--border);
       border-radius: 8px; color: var(--cream);
-      padding: 5px 9px; font-family: var(--font-display); font-size: 11.5px; font-weight: 700;
+      padding: 5px 8px; font-family: var(--font-display); font-size: 11.5px; font-weight: 700;
       cursor: pointer; transition: transform 0.1s, background 0.12s;
-      display: inline-flex; align-items: center; gap: 5px;
+      display: inline-flex; align-items: center; gap: 4px; white-space: nowrap;
       box-shadow: 0 2px 0 var(--bevel);
     }
     .cctv-btn:hover:not(:disabled) { background: #2a3b5c; border-color: var(--border-hi); }
     .cctv-btn:active:not(:disabled) { transform: translateY(1px); box-shadow: 0 1px 0 var(--bevel); }
     .cctv-btn:disabled { opacity: 0.36; cursor: not-allowed; }
+    .cctv-btn.active { border-color: var(--gold); color: var(--gold); background: #262318; }
     .cctv-btn-play {
       background: #46cf8e; border-color: #7ce8b4; color: #0a2417;
-      min-width: 78px; justify-content: center; box-shadow: 0 2px 0 #1f6b47;
+      min-width: 72px; justify-content: center; box-shadow: 0 2px 0 #1f6b47;
     }
     .cctv-btn-play:hover:not(:disabled) { background: #56dc9c; }
     .cctv-btn-play.is-paused {
@@ -251,25 +265,29 @@
       background: #1b3347; border-color: #3a6c85; color: #7ce3f0;
     }
     .cctv-clock-wrap {
-      display: flex; flex-direction: column; align-items: flex-end; gap: 1px;
-      min-width: 112px;
+      display: flex; flex-direction: column; align-items: flex-end; gap: 1px; padding-left: 4px;
     }
     .cctv-clock {
-      font-family: var(--font-mono); font-size: 14.5px; font-weight: 700; color: var(--cream);
+      font-family: var(--font-mono); font-size: 13.5px; font-weight: 700; color: var(--cream); white-space: nowrap;
     }
     .cctv-mode {
-      font-family: var(--font-mono); font-size: 9.5px; font-weight: 700; letter-spacing: 0.06em;
-      display: inline-flex; align-items: center; gap: 5px;
+      font-family: var(--font-mono); font-size: 9.5px; font-weight: 700; letter-spacing: 0.05em;
+      display: inline-flex; align-items: center; gap: 4px; white-space: nowrap;
     }
     .cctv-mode.live { color: var(--mint); }
-    .cctv-mode.replay { color: var(--gold); cursor: pointer; text-decoration: underline; }
-    .live-dot {
-      width: 6px; height: 6px; border-radius: 50%; background: var(--mint);
+    .cctv-mode.replay {
+      color: #261904; background: var(--gold); padding: 1px 6px; border-radius: 4px; cursor: pointer;
     }
-    .cctv-scrub-row { display: flex; align-items: center; gap: 8px; }
+    .live-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--mint); }
+
+    .cctv-drawer {
+      display: none; align-items: center; gap: 7px;
+      padding-top: 6px; border-top: 1px solid var(--border);
+    }
+    .cctv-drawer.open { display: flex; }
     .cctv-scrub {
       -webkit-appearance: none; appearance: none;
-      width: 100%; height: 5px; border-radius: 3px;
+      width: 100%; min-width: 140px; height: 5px; border-radius: 3px;
       background: #0f1727; border: 1px solid var(--border); outline: none; cursor: pointer;
     }
     .cctv-scrub::-webkit-slider-thumb {
@@ -281,29 +299,26 @@
       font-family: var(--font-mono); font-size: 9.5px; color: var(--muted); white-space: nowrap;
     }
 
-    /* Top-Right Outbreak Scorecard + Crisp Event Feed */
-    .hud-score {
-      position: absolute; top: 16px; right: 18px;
-      display: flex; flex-direction: column; align-items: flex-end; gap: 7px;
-      width: 242px;
+    /* Auto-Fading Feedback Pills (tucked cleanly below top bar, never covering clock!) */
+    .fx-toast-stack {
+      display: flex; flex-direction: column; align-items: center; gap: 4px; pointer-events: none;
     }
-    .score-card {
-      width: 100%; border-radius: 12px; padding: 10px 13px;
+    .fx-toast {
+      background: rgba(16, 25, 42, 0.94); border: 1.5px solid var(--border);
+      border-radius: 999px; padding: 4px 12px; font-size: 11px; font-weight: 700;
+      color: var(--cream); box-shadow: 0 6px 16px rgba(0,0,0,0.4);
+      animation: fxToastIn 0.18s ease-out;
     }
-    .score-header {
-      display: flex; align-items: center; justify-content: space-between;
-      font-family: var(--font-display); font-size: 10.5px; font-weight: 700;
-      text-transform: uppercase; letter-spacing: 0.07em; color: var(--muted);
-      margin-bottom: 8px; padding-bottom: 6px; border-bottom: 1px solid var(--border);
+    .fx-toast.averted   { border-color: var(--mint); color: #bdf7db; }
+    .fx-toast.contained { border-color: var(--gold); color: #ffe7a8; }
+    .fx-toast.positive  { border-color: var(--coral); color: #ffd4d4; }
+    @keyframes fxToastIn { from { opacity: 0; transform: translateY(-6px); } to { opacity: 1; transform: translateY(0); } }
+
+    /* Top-Right Column: Post-Shift Debrief Pill + Selected NPC Inspector (zero bottom-dock overlap!) */
+    .hud-right-col {
+      display: flex; flex-direction: column; align-items: flex-end; gap: 8px;
+      min-width: 140px; flex-shrink: 0; pointer-events: none;
     }
-    .score-actions { display: flex; gap: 5px; }
-    .mini-btn {
-      background: var(--surface-hi); border: 1px solid var(--border);
-      border-radius: 6px; padding: 2px 7px; font-size: 10px; font-weight: 700;
-      color: var(--cream); cursor: pointer; display: inline-flex; align-items: center; gap: 4px;
-    }
-    .mini-btn:hover { border-color: var(--border-hi); background: #2b3c5e; }
-    .score-metrics { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
     .metric { display: flex; flex-direction: column; gap: 1px; }
     .metric-val { font-size: 19px; font-weight: 700; font-family: var(--font-mono); line-height: 1.1; }
     .metric-lbl { font-size: 9.5px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.05em; }
@@ -311,33 +326,41 @@
     .val-mint  { color: var(--mint); }
     .val-gold  { color: var(--gold); }
 
-    .toast-list { width: 100%; display: flex; flex-direction: column; gap: 5px; }
-    .toast {
-      background: var(--surface); border: 1px solid var(--border);
-      border-left: 3px solid var(--cyan); border-radius: 7px;
-      padding: 6px 9px; font-size: 11px; line-height: 1.35; color: var(--cream);
-      box-shadow: 0 4px 12px rgba(0, 0, 0, 0.35);
-    }
-    .toast.positive  { border-left-color: var(--coral); }
-    .toast.averted   { border-left-color: var(--mint); }
-    .toast.contained { border-left-color: var(--gold); }
-
-    /* Bottom-Left Selected Person Quick-Action Card */
+    /* Top-Right Selected NPC Inspector Card (with recent contacts + clinical hint) */
     .hud-person-card {
-      position: absolute; bottom: 18px; left: 18px; width: 244px;
-      border-radius: 12px; padding: 11px 13px;
-      display: none; flex-direction: column; gap: 8px;
+      width: 256px; max-width: calc(100vw - 28px);
+      border-radius: 12px; padding: 11px 12px;
+      display: none; flex-direction: column; gap: 7px;
     }
     .hud-person-card.open { display: flex; }
-    .pcard-head { display: flex; align-items: center; justify-content: space-between; }
-    .pcard-name { font-family: var(--font-display); font-size: 14px; font-weight: 700; }
+    .pcard-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+    .pcard-head-right { display: inline-flex; align-items: center; gap: 5px; }
+    .pcard-name { font-family: var(--font-display); font-size: 13.5px; font-weight: 700; }
     .pcard-status {
       font-family: var(--font-mono); font-size: 9.5px; font-weight: 700;
       text-transform: uppercase; letter-spacing: 0.05em;
       padding: 2px 6px; border-radius: 5px; background: var(--surface-deep);
       border: 1px solid var(--border);
     }
-    .pcard-meta { font-size: 11px; color: var(--muted); }
+    .pcard-close {
+      background: transparent; border: none; color: var(--muted); cursor: pointer;
+      width: 20px; height: 20px; border-radius: 5px; display: inline-flex; align-items: center; justify-content: center;
+    }
+    .pcard-close:hover { background: var(--surface-hi); color: var(--cream); }
+    .pcard-hint { font-size: 11px; color: #c7d6ec; line-height: 1.35; }
+    .pcard-contacts {
+      background: var(--surface-deep); border: 1px solid var(--border); border-radius: 8px;
+      padding: 6px 8px; display: flex; flex-direction: column; gap: 4px;
+    }
+    .pcard-c-title {
+      font-family: var(--font-mono); font-size: 9px; text-transform: uppercase;
+      letter-spacing: 0.06em; color: var(--muted);
+    }
+    .pcard-c-row {
+      display: flex; align-items: center; justify-content: space-between;
+      font-size: 11px; color: var(--cream);
+    }
+    .pcard-c-dur { font-family: var(--font-mono); font-size: 10px; color: var(--gold); }
     .pcard-actions { display: flex; gap: 5px; }
     .pcard-btn {
       flex: 1; padding: 6px 5px; border-radius: 7px; border: 1.5px solid var(--border);
@@ -352,15 +375,15 @@
 
     /* Bottom-Center Unified Action Dock (with integrated status lip!) */
     .hud-dock-wrap {
-      position: absolute; bottom: 14px; left: 50%; transform: translateX(-50%);
-      display: flex; flex-direction: column; align-items: center;
+      position: absolute; bottom: 14px; left: 50%; transform: translateX(-50%); z-index: 16;
+      display: flex; flex-direction: column; align-items: center; max-width: calc(100vw - 24px);
     }
     .dock-ticker {
       background: var(--surface-deep); border: 1.5px solid var(--border); border-bottom: none;
       border-radius: 10px 10px 0 0;
-      padding: 5px 14px 4px; font-size: 11.5px; font-weight: 600;
-      max-width: min(640px, calc(100vw - 48px)); white-space: normal; text-align: center; line-height: 1.3;
-      display: flex; align-items: center; gap: 7px;
+      padding: 5px 12px 4px; font-size: 11.5px; font-weight: 600;
+      max-width: min(640px, calc(100vw - 32px)); white-space: normal; text-align: center; line-height: 1.3;
+      display: flex; align-items: center; justify-content: center; flex-wrap: wrap; gap: 6px;
     }
     .dock-ticker .tk-dot { width: 7px; height: 7px; border-radius: 50%; flex-shrink: 0; }
     .dock-ticker.tone-alert   { border-color: #8a363b; color: #ffd4d4; }
@@ -370,13 +393,20 @@
     .dock-ticker.tone-info    { border-color: var(--border); color: var(--cream); }
     .dock-ticker.tone-info .tk-dot { background: var(--gold); }
     .ticker-resume-btn {
-      margin-left: 6px; padding: 2px 9px; border-radius: 6px;
+      padding: 2px 9px; border-radius: 6px;
       background: var(--gold); border: 1px solid #ffe399; color: #261904;
       font-family: var(--font-display); font-size: 10.5px; font-weight: 700;
       cursor: pointer; white-space: nowrap; flex-shrink: 0;
       box-shadow: 0 1px 0 #8a6416;
     }
     .ticker-resume-btn:hover { background: #ffd269; }
+    .ticker-chip {
+      padding: 2px 8px; border-radius: 6px;
+      background: var(--surface-hi); border: 1px solid var(--border-hi); color: var(--cream);
+      font-family: var(--font-mono); font-size: 10px; font-weight: 700;
+      cursor: pointer; white-space: nowrap; flex-shrink: 0;
+    }
+    .ticker-chip:hover { border-color: var(--cyan); color: var(--cyan); }
 
     .hud-dock {
       display: flex; align-items: flex-end; gap: 11px;
@@ -385,9 +415,9 @@
       box-shadow: 0 4px 0 var(--bevel), 0 16px 34px rgba(0, 0, 0, 0.5);
     }
     .action-card {
-      position: relative; width: 112px; height: 120px;
+      position: relative; width: 112px; height: 118px;
       border-radius: 11px; border: 2px solid transparent;
-      padding: 8px 8px 8px;
+      padding: 8px;
       display: flex; flex-direction: column; align-items: center; justify-content: space-between;
       cursor: pointer; transition: transform 0.14s cubic-bezier(.2,.8,.2,1), box-shadow 0.14s;
       text-align: center;
@@ -411,7 +441,7 @@
       color: #3d1d0c; border-color: #e39862; box-shadow: 0 3px 0 #854624;
     }
     .card-title { font-family: var(--font-display); font-size: 11.5px; font-weight: 700; line-height: 1.15; }
-    .card-art { width: 48px; height: 48px; display: flex; align-items: center; justify-content: center; }
+    .card-art { width: 46px; height: 46px; display: flex; align-items: center; justify-content: center; }
     .card-footer {
       width: 100%; display: flex; align-items: center; justify-content: space-between;
       font-size: 10px; font-weight: 700;
@@ -425,17 +455,18 @@
       font-family: var(--font-mono); font-size: 10.5px;
     }
 
-    /* Bottom-Right Interactive Relate Cypher Explorer */
+    /* Bottom-Right Interactive Relate Cypher Explorer (auto-width when collapsed -> zero overlap!) */
     .hud-cypher {
-      position: absolute; bottom: 16px; right: 18px;
-      width: 440px; max-width: calc(100vw - 36px);
+      position: absolute; bottom: 16px; right: 16px; z-index: 22;
+      width: auto; max-width: calc(100vw - 32px);
       display: flex; flex-direction: column; align-items: flex-end;
     }
+    .hud-cypher.is-open { width: min(440px, calc(100vw - 32px)); }
     .cypher-toggle {
       background: var(--surface); border: 1.5px solid var(--border);
       border-radius: 10px; padding: 7px 12px; color: var(--cream);
       font-family: var(--font-display); font-size: 12px; font-weight: 700; cursor: pointer;
-      display: inline-flex; align-items: center; gap: 7px;
+      display: inline-flex; align-items: center; gap: 7px; white-space: nowrap;
       box-shadow: 0 3px 0 var(--bevel), 0 8px 20px rgba(0, 0, 0, 0.4);
       transition: all 0.12s;
     }
@@ -450,6 +481,14 @@
       padding: 11px 12px; display: none; flex-direction: column; gap: 8px;
     }
     .cypher-panel.open { display: flex; }
+
+    @media (max-width: 860px) {
+      .hud-top-bar { flex-wrap: wrap; padding: 10px 12px; gap: 8px; }
+      .role-legend { display: none; }
+      .hud-right-col { min-width: auto; margin-left: auto; }
+      .hud-cypher:not(.is-open) { display: none; }
+      .action-card { width: 98px; height: 104px; }
+    }
     .cypher-panel-head {
       display: flex; align-items: center; justify-content: space-between; gap: 6px;
       font-family: var(--font-display); font-size: 11px; font-weight: 700;

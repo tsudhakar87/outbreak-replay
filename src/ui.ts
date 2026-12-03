@@ -11,7 +11,7 @@ import type {
   Ward,
 } from "./types.js";
 import { evaluateBenchmark, nextEventTime, SPEEDS } from "./game.js";
-import { fmtShort, fmtTime, ROLE_LABEL } from "./fmt.js";
+import { fmtDuration, fmtShort, fmtTime, ROLE_LABEL } from "./fmt.js";
 import { getTutorialStep, TUTORIAL_OUTBREAK_ID } from "./tutorial.js";
 
 // ─── Uniform Monochrome SVG Icon Set (zero OS emojis!) ────────────────────────
@@ -26,6 +26,7 @@ const ICO = {
   grid:    `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/><rect x="14" y="14" width="7" height="7"/></svg>`,
   camera:  `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><polyline points="3 3 3 8 8 8"/></svg>`,
   csv:     `<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>`,
+  code:    `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg>`,
   flask:   `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M9 3h6"/><path d="M10 3v6.5L4.5 19a2 2 0 0 0 1.7 3h11.6a2 2 0 0 0 1.7-3L14 9.5V3"/></svg>`,
   chart:   `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="20" x2="18" y2="10"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="6" y1="20" x2="6" y2="14"/></svg>`,
   close:   `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>`,
@@ -85,6 +86,8 @@ export class GameHUD {
   onScrub:         ((t: number) => void) | null = null;
   onJumpLive:      (() => void) | null = null;
   onSelectTool:    ((tool: ToolId) => void) | null = null;
+  onCancelTool:    (() => void) | null = null;
+  onClearTrace:    (() => void) | null = null;
   onQuickAction:   ((personId: number, tool: Exclude<ToolId, null>) => void) | null = null;
   onResetCam:      (() => void) | null = null;
   onToggleMute:    (() => boolean) | null = null;
@@ -105,6 +108,7 @@ export class GameHUD {
   private debriefEl: HTMLElement;
   private dayModalEl: HTMLElement;
   private cypherOpen = false;
+  private cctvOpen = false;
   private selectedPersonId: number | null = null;
   private lastCopiedAt = 0;
   private lastSyncedCypherKey = "";
@@ -115,6 +119,9 @@ export class GameHUD {
   private settingsMenu!: HTMLElement;
   private caseTitleEl!: HTMLElement;
   private muteBtn!: HTMLButtonElement;
+  private hudCctvEl!: HTMLElement;
+  private cctvToggleBtn!: HTMLButtonElement;
+  private cctvDrawerEl!: HTMLElement;
   private playBtn!: HTMLButtonElement;
   private speedBtn!: HTMLButtonElement;
   private skipBtn!: HTMLButtonElement;
@@ -124,10 +131,12 @@ export class GameHUD {
   private scrubMinEl!: HTMLElement;
   private scrubMaxEl!: HTMLElement;
   private debriefPillBtn!: HTMLButtonElement;
-  private toastsEl!: HTMLElement;
+  private fxToastStack!: HTMLElement;
   private tickerEl!: HTMLElement;
   private tickerTextEl!: HTMLElement;
   private tickerResumeBtn!: HTMLButtonElement;
+  private tickerCancelBtn!: HTMLButtonElement;
+  private tickerClearTraceBtn!: HTMLButtonElement;
   private personCardEl!: HTMLElement;
   private cardSwab!: HTMLButtonElement;
   private cardQuar!: HTMLButtonElement;
@@ -135,6 +144,7 @@ export class GameHUD {
   private countSwab!: HTMLElement;
   private countQuar!: HTMLElement;
   private countTrace!: HTMLElement;
+  private cypherWrapEl!: HTMLElement;
   private cypherPanel!: HTMLElement;
   private cypherToggleBtn!: HTMLButtonElement;
   private cypherToggleIco!: HTMLElement;
@@ -157,58 +167,63 @@ export class GameHUD {
 
   private _mountHUD(): void {
     this.hudEl.innerHTML = `
-      <!-- Top-Left Brand + Compact Settings Gear Menu -->
-      <div class="hud-brand hud-box">
-        <div class="brand-row">
-          <div class="brand-title">OUTBREAK <span>REPLAY</span></div>
-          <button class="gear-btn" id="hud-gear-btn" title="Case & Settings">${ICO.gear}</button>
-          <div class="settings-menu hw-panel" id="hud-settings-menu">
-            <div class="sm-head" id="hud-case-title">Case 01</div>
-            <button class="sm-item" id="hud-cases-btn">${ICO.grid}<span>Switch Case</span></button>
-            <button class="sm-item" id="hud-mute-btn">${ICO.volOn}<span>Sound: On</span></button>
-            <button class="sm-item" id="hud-cam-btn">${ICO.camera}<span>Reset Camera</span></button>
-            <div class="sm-sep"></div>
-            <button class="sm-item" id="btn-csv">${ICO.csv}<span>Export Exposure CSV</span></button>
-            <button class="sm-item" id="btn-debrief">${ICO.chart}<span>End Shift &amp; Debrief</span></button>
+      <!-- Unified Flex Top Bar (zero overlaps at every viewport width!) -->
+      <div class="hud-top-bar">
+        <!-- Top-Left Brand + Compact Settings Gear Menu -->
+        <div class="hud-brand hud-box">
+          <div class="brand-row">
+            <div class="brand-title">OUTBREAK <span>REPLAY</span></div>
+            <button class="gear-btn" id="hud-gear-btn" title="Case & Settings">${ICO.gear}</button>
+            <div class="settings-menu hw-panel" id="hud-settings-menu">
+              <div class="sm-head" id="hud-case-title">Case 01</div>
+              <button class="sm-item" id="hud-cases-btn">${ICO.grid}<span>Switch Case</span></button>
+              <button class="sm-item" id="hud-mute-btn">${ICO.volOn}<span>Sound: On</span></button>
+              <button class="sm-item" id="hud-cam-btn">${ICO.camera}<span>Reset Camera</span></button>
+              <button class="sm-item" id="hud-cypher-menu-btn">${ICO.code}<span>Relate Cypher Explorer</span></button>
+              <div class="sm-sep"></div>
+              <button class="sm-item" id="btn-csv">${ICO.csv}<span>Export Exposure CSV</span></button>
+              <button class="sm-item" id="btn-debrief">${ICO.chart}<span>End Shift &amp; Debrief</span></button>
+            </div>
+          </div>
+          <div class="role-legend">
+            <span><i class="dot dot-nur"></i>Nurse</span>
+            <span><i class="dot dot-med"></i>Doctor</span>
+            <span><i class="dot dot-pat"></i>Patient</span>
+            <span><i class="dot dot-adm"></i>Admin</span>
           </div>
         </div>
-        <div class="role-legend">
-          <span><i class="dot dot-nur"></i>Nurse</span>
-          <span><i class="dot dot-med"></i>Doctor</span>
-          <span><i class="dot dot-pat"></i>Patient</span>
-          <span><i class="dot dot-adm"></i>Admin</span>
-        </div>
-      </div>
 
-      <!-- Top-Center Tactile CCTV Deck -->
-      <div class="hud-cctv hw-panel hud-box">
-        <div class="cctv-top">
-          <div class="cctv-controls">
-            <button class="cctv-btn" id="btn-rewind" title="Rewind CCTV 30 min">${ICO.rewind}<span>-30m</span></button>
-            <button class="cctv-btn cctv-btn-play" id="btn-play" title="Play / Pause [Space]">${ICO.play}<span>Play</span></button>
-            <button class="cctv-btn" id="btn-speed" title="Playback Speed">1x</button>
-            <button class="cctv-btn cctv-btn-skip" id="btn-skip" title="Jump to next alert or averted event">${ICO.skip}<span>Next</span></button>
+        <!-- Center Compact CCTV Pill + Collapsible Rewind Scrubber + Auto-Fading Feedback Pills -->
+        <div class="hud-center-col">
+          <div class="hud-cctv hw-panel hud-box" id="hud-cctv">
+            <div class="cctv-top">
+              <div class="cctv-controls">
+                <button class="cctv-btn cctv-btn-play" id="btn-play" title="Play / Pause [Space]">${ICO.play}<span>Play</span></button>
+                <button class="cctv-btn cctv-btn-skip" id="btn-skip" title="Jump to next alert or averted event">${ICO.skip}<span>Next</span></button>
+                <button class="cctv-btn" id="btn-speed" title="Playback Speed">1x</button>
+                <button class="cctv-btn" id="btn-cctv-toggle" title="Toggle CCTV Rewind Scrubber">${ICO.rewind}<span>CCTV</span></button>
+              </div>
+              <div class="cctv-clock-wrap">
+                <div class="cctv-clock" id="hud-clock">Day 1 00:00</div>
+                <div class="cctv-mode live" id="hud-mode"><span class="live-dot"></span>LIVE</div>
+              </div>
+            </div>
+            <div class="cctv-drawer" id="cctv-drawer">
+              <button class="cctv-btn" id="btn-rewind" title="Rewind CCTV 30 min" style="padding:3px 7px;font-size:10.5px">${ICO.rewind}<span>-30m</span></button>
+              <span class="cctv-scrub-label" id="scrub-min">D1 00:00</span>
+              <input type="range" class="cctv-scrub" id="cctv-scrub" min="0" max="100" value="100" />
+              <span class="cctv-scrub-label" id="scrub-max">LIVE</span>
+            </div>
           </div>
-          <div class="cctv-clock-wrap">
-            <div class="cctv-clock" id="hud-clock">Day 1 00:00</div>
-            <div class="cctv-mode live" id="hud-mode"><span class="live-dot"></span>LIVE</div>
-          </div>
+          <div class="fx-toast-stack" id="fx-toast-stack"></div>
         </div>
-        <div class="cctv-scrub-row">
-          <span class="cctv-scrub-label" id="scrub-min">D1 00:00</span>
-          <input type="range" class="cctv-scrub" id="cctv-scrub" min="0" max="100" value="100" />
-          <span class="cctv-scrub-label" id="scrub-max">LIVE</span>
+
+        <!-- Top-Right Column: View Debrief (post-shift only) + Selected NPC Inspector -->
+        <div class="hud-right-col">
+          <button class="cctv-btn cctv-btn-play hud-box" id="btn-debrief-pill" style="display:none;min-width:auto;padding:5px 12px">${ICO.chart}<span>View Debrief</span></button>
+          <div class="hud-person-card hw-panel hud-box" id="hud-person-card"></div>
         </div>
       </div>
-
-      <!-- Top-Right Live Event Toasts (+ View Debrief button only after shift ends) -->
-      <div class="hud-score hud-box">
-        <button class="cctv-btn cctv-btn-play" id="btn-debrief-pill" style="display:none;min-width:auto;padding:5px 12px">${ICO.chart}<span>View Debrief</span></button>
-        <div class="toast-list" id="hud-toasts"></div>
-      </div>
-
-      <!-- Bottom-Left Selected Person Quick-Action Card -->
-      <div class="hud-person-card hw-panel hud-box" id="hud-person-card"></div>
 
       <!-- Bottom-Center Unified Action Dock + Integrated Status Lip -->
       <div class="hud-dock-wrap hud-box">
@@ -216,28 +231,30 @@ export class GameHUD {
           <span class="tk-dot"></span>
           <span id="hud-banner-text">Monitoring live ward shift…</span>
           <button class="ticker-resume-btn" id="hud-resume-btn" style="display:none">Resume Shift ▶</button>
+          <button class="ticker-chip" id="hud-cancel-tool-btn" style="display:none">Cancel [Esc]</button>
+          <button class="ticker-chip" id="hud-clear-trace-btn" style="display:none">× Clear Trace</button>
         </div>
         <div class="hud-dock">
           <button class="action-card card-swab" id="card-swab" title="Confirm Clean / Incubating / Contagious [1]">
             <div class="card-title">Rapid Swab</div>
             <div class="card-art">${SVG_SWAB}</div>
-            <div class="card-footer"><span class="card-key">1</span><span class="card-count" id="cnt-swab">6</span></div>
+            <div class="card-footer"><span class="card-key">1</span><span class="card-count" id="cnt-swab">8</span></div>
           </button>
           <button class="action-card card-quar" id="card-quar" title="Isolate person in Quarantine Room at NOW [2]">
             <div class="card-title">Quarantine</div>
             <div class="card-art">${SVG_QUAR}</div>
-            <div class="card-footer"><span class="card-key">2</span><span class="card-count" id="cnt-quar">2</span></div>
+            <div class="card-footer"><span class="card-key">2</span><span class="card-count" id="cnt-quar">3</span></div>
           </button>
           <button class="action-card card-trace" id="card-trace" title="Run Neo4j Relate 2-Hop Backward & Forward Trace [3]">
             <div class="card-title">Relate Graph Trace</div>
             <div class="card-art">${SVG_TRACE}</div>
-            <div class="card-footer"><span class="card-key">3</span><span class="card-count" id="cnt-trace">4</span></div>
+            <div class="card-footer"><span class="card-key">3</span><span class="card-count" id="cnt-trace">5</span></div>
           </button>
         </div>
       </div>
 
       <!-- Bottom-Right Interactive Relate Cypher Explorer -->
-      <div class="hud-cypher hud-box">
+      <div class="hud-cypher hud-box" id="hud-cypher">
         <div class="cypher-panel hw-panel" id="cypher-panel">
           <div class="cypher-panel-head">
             <span id="cypher-title">RELATE CYPHER EXPLORER</span>
@@ -272,45 +289,58 @@ ORDER BY total_s DESC LIMIT 6</textarea>
     `;
 
     const q = <T extends HTMLElement>(sel: string) => this.hudEl.querySelector(sel) as T;
-    this.gearBtn         = q("#hud-gear-btn");
-    this.settingsMenu    = q("#hud-settings-menu");
-    this.caseTitleEl     = q("#hud-case-title");
-    this.muteBtn         = q("#hud-mute-btn");
-    this.playBtn         = q("#btn-play");
-    this.speedBtn        = q("#btn-speed");
-    this.skipBtn         = q("#btn-skip");
-    this.clockEl         = q("#hud-clock");
-    this.modeEl          = q("#hud-mode");
-    this.scrubInput      = q("#cctv-scrub");
-    this.scrubMinEl      = q("#scrub-min");
-    this.scrubMaxEl      = q("#scrub-max");
-    this.debriefPillBtn  = q("#btn-debrief-pill");
-    this.toastsEl        = q("#hud-toasts");
-    this.tickerEl        = q("#hud-banner");
-    this.tickerTextEl    = q("#hud-banner-text");
-    this.tickerResumeBtn = q("#hud-resume-btn");
-    this.personCardEl    = q("#hud-person-card");
-    this.cardSwab        = q("#card-swab");
-    this.cardQuar        = q("#card-quar");
-    this.cardTrace       = q("#card-trace");
-    this.countSwab       = q("#cnt-swab");
-    this.countQuar       = q("#cnt-quar");
-    this.countTrace      = q("#cnt-trace");
-    this.cypherPanel     = q("#cypher-panel");
-    this.cypherToggleBtn = q("#cypher-toggle");
-    this.cypherToggleIco = q("#cypher-toggle-ico");
-    this.cypherTitleEl   = q("#cypher-title");
-    this.cypherEditor    = q("#cypher-editor");
-    this.cypherParamsEl  = q("#cypher-params");
-    this.cypherErrEl     = q("#cypher-err");
-    this.cypherTableWrap = q("#cypher-table-wrap");
-    this.cypherHitBar    = q("#cypher-hit-bar");
-    this.cypherCopyBtn   = q("#cypher-copy");
+    this.gearBtn             = q("#hud-gear-btn");
+    this.settingsMenu        = q("#hud-settings-menu");
+    this.caseTitleEl         = q("#hud-case-title");
+    this.muteBtn             = q("#hud-mute-btn");
+    this.hudCctvEl           = q("#hud-cctv");
+    this.cctvToggleBtn       = q("#btn-cctv-toggle");
+    this.cctvDrawerEl        = q("#cctv-drawer");
+    this.playBtn             = q("#btn-play");
+    this.speedBtn            = q("#btn-speed");
+    this.skipBtn             = q("#btn-skip");
+    this.clockEl             = q("#hud-clock");
+    this.modeEl              = q("#hud-mode");
+    this.scrubInput          = q("#cctv-scrub");
+    this.scrubMinEl          = q("#scrub-min");
+    this.scrubMaxEl          = q("#scrub-max");
+    this.debriefPillBtn      = q("#btn-debrief-pill");
+    this.fxToastStack        = q("#fx-toast-stack");
+    this.tickerEl            = q("#hud-banner");
+    this.tickerTextEl        = q("#hud-banner-text");
+    this.tickerResumeBtn     = q("#hud-resume-btn");
+    this.tickerCancelBtn     = q("#hud-cancel-tool-btn");
+    this.tickerClearTraceBtn = q("#hud-clear-trace-btn");
+    this.personCardEl        = q("#hud-person-card");
+    this.cardSwab            = q("#card-swab");
+    this.cardQuar            = q("#card-quar");
+    this.cardTrace           = q("#card-trace");
+    this.countSwab           = q("#cnt-swab");
+    this.countQuar           = q("#cnt-quar");
+    this.countTrace          = q("#cnt-trace");
+    this.cypherWrapEl        = q("#hud-cypher");
+    this.cypherPanel         = q("#cypher-panel");
+    this.cypherToggleBtn     = q("#cypher-toggle");
+    this.cypherToggleIco     = q("#cypher-toggle-ico");
+    this.cypherTitleEl       = q("#cypher-title");
+    this.cypherEditor        = q("#cypher-editor");
+    this.cypherParamsEl      = q("#cypher-params");
+    this.cypherErrEl         = q("#cypher-err");
+    this.cypherTableWrap     = q("#cypher-table-wrap");
+    this.cypherHitBar        = q("#cypher-hit-bar");
+    this.cypherCopyBtn       = q("#cypher-copy");
 
     const closeMenu = () => {
       this.settingsMenu.classList.remove("open");
       this.gearBtn.classList.remove("open");
     };
+    const setCypherOpen = (open: boolean) => {
+      this.cypherOpen = open;
+      this.cypherWrapEl.classList.toggle("is-open", open);
+      this.cypherPanel.classList.toggle("open", open);
+      this.cypherToggleIco.innerHTML = open ? ICO.chevD : ICO.chevR;
+    };
+
     this.gearBtn.addEventListener("click", (e) => {
       e.stopPropagation();
       const willOpen = !this.settingsMenu.classList.contains("open");
@@ -323,11 +353,17 @@ ORDER BY total_s DESC LIMIT 6</textarea>
 
     q("#hud-cases-btn").addEventListener("click", () => { closeMenu(); this.onOpenMissions?.(); });
     q("#hud-cam-btn").addEventListener("click", () => { closeMenu(); this.onResetCam?.(); });
+    q("#hud-cypher-menu-btn").addEventListener("click", () => { closeMenu(); setCypherOpen(!this.cypherOpen); });
     this.muteBtn.addEventListener("click", () => {
       const muted = this.onToggleMute?.() ?? false;
       this.muteBtn.innerHTML = muted ? `${ICO.volOff}<span>Sound: Muted</span>` : `${ICO.volOn}<span>Sound: On</span>`;
     });
     q("#btn-rewind").addEventListener("click", () => this.onRewind?.());
+    this.cctvToggleBtn.addEventListener("click", () => {
+      this.cctvOpen = !this.cctvOpen;
+      this.cctvDrawerEl.classList.toggle("open", this.cctvOpen);
+      this.cctvToggleBtn.classList.toggle("active", this.cctvOpen);
+    });
     q("#btn-csv").addEventListener("click", () => { closeMenu(); this.onExportCsv?.(); });
     q("#btn-debrief").addEventListener("click", () => { closeMenu(); this.onFinishEarly?.(); });
     this.debriefPillBtn.addEventListener("click", () => this.onFinishEarly?.());
@@ -341,11 +377,7 @@ ORDER BY total_s DESC LIMIT 6</textarea>
     this.cardQuar.addEventListener("click", () => this.onSelectTool?.("quarantine"));
     this.cardTrace.addEventListener("click", () => this.onSelectTool?.("trace"));
 
-    this.cypherToggleBtn.addEventListener("click", () => {
-      this.cypherOpen = !this.cypherOpen;
-      this.cypherPanel.classList.toggle("open", this.cypherOpen);
-      this.cypherToggleIco.innerHTML = this.cypherOpen ? ICO.chevD : ICO.chevR;
-    });
+    this.cypherToggleBtn.addEventListener("click", () => setCypherOpen(!this.cypherOpen));
 
     q("#cypher-run").addEventListener("click", () => {
       this.onRunCypher?.(this.cypherEditor.value);
@@ -371,6 +403,25 @@ ORDER BY total_s DESC LIMIT 6</textarea>
       }, 1500);
     });
     this.tickerResumeBtn.addEventListener("click", () => this.onTogglePlay?.());
+    this.tickerCancelBtn.addEventListener("click", () => this.onCancelTool?.());
+    this.tickerClearTraceBtn.addEventListener("click", () => this.onClearTrace?.());
+  }
+
+  /** Push a short auto-fading celebration/feedback pill cleanly below the top CCTV bar. */
+  pushFxToast(msg: string, kind: "averted" | "contained" | "positive" = "contained"): void {
+    const el = document.createElement("div");
+    el.className = `fx-toast ${kind}`;
+    el.textContent = msg;
+    this.fxToastStack.appendChild(el);
+    while (this.fxToastStack.children.length > 2) {
+      this.fxToastStack.firstElementChild?.remove();
+    }
+    window.setTimeout(() => {
+      el.style.transition = "opacity 0.25s ease-out, transform 0.25s ease-out";
+      el.style.opacity = "0";
+      el.style.transform = "translateY(-4px)";
+      window.setTimeout(() => el.remove(), 260);
+    }, 2600);
   }
 
   setVisible(visible: boolean): void {
@@ -380,9 +431,11 @@ ORDER BY total_s DESC LIMIT 6</textarea>
       this.dayModalEl.classList.remove("open");
       this.settingsMenu.classList.remove("open");
       this.gearBtn.classList.remove("open");
+      this.fxToastStack.innerHTML = "";
       this.debriefShownForOver = false;
       this.lastDayHandoffShown = 0;
       this.selectedPersonId = null;
+      this.cctvOpen = false;
     }
   }
 
@@ -396,6 +449,7 @@ ORDER BY total_s DESC LIMIT 6</textarea>
     this.lastDayHandoffShown = 0;
     this.debriefEl.classList.remove("open");
     this.dayModalEl.classList.remove("open");
+    this.fxToastStack.innerHTML = "";
   }
 
   setCypherError(msg: string | null): void {
@@ -435,6 +489,11 @@ ORDER BY total_s DESC LIMIT 6</textarea>
 
     this.clockEl.textContent = fmtTime(state.viewT);
     const isLive = !state.replayMode && Math.abs(state.viewT - state.liveT) < 15;
+    this.hudCctvEl.classList.toggle("is-past", !isLive);
+    const drawerVisible = this.cctvOpen || !isLive || state.replayMode;
+    this.cctvDrawerEl.classList.toggle("open", drawerVisible);
+    this.cctvToggleBtn.classList.toggle("active", drawerVisible);
+
     if (state.replayMode) {
       this.modeEl.className = "cctv-mode replay";
       this.modeEl.textContent = "TIMELINE B REPLAY";
@@ -443,7 +502,7 @@ ORDER BY total_s DESC LIMIT 6</textarea>
       this.modeEl.innerHTML = `<span class="live-dot"></span>LIVE`;
     } else {
       this.modeEl.className = "cctv-mode replay";
-      this.modeEl.textContent = "CCTV · Jump to LIVE";
+      this.modeEl.textContent = "PAST CCTV · Jump to LIVE";
     }
 
     const maxScrub = state.replayMode ? mission.endT : Math.max(mission.minViewT + 60, state.liveT);
@@ -455,11 +514,11 @@ ORDER BY total_s DESC LIMIT 6</textarea>
 
     this.debriefPillBtn.style.display = state.over ? "inline-flex" : "none";
 
-    this.toastsEl.innerHTML = state.alerts.slice(0, 3).map(a =>
-      `<div class="toast ${a.kind}">${escapeHtml(a.message)}</div>`
-    ).join("");
-
     const tutStep = getTutorialStep(state);
+    const showInlineResume = state.paused && !state.over && !state.dayHandoff && (!tutStep || tutStep.step === 4);
+    const showCancel = Boolean(state.activeTool) && !state.over;
+    const showClearTrace = Boolean(state.traceOverlay) && !state.over;
+
     if (tutStep) {
       this.tickerEl.style.display = "flex";
       this.tickerEl.className = `dock-ticker tone-${tutStep.step === 1 ? "alert" : "info"}`;
@@ -468,11 +527,16 @@ ORDER BY total_s DESC LIMIT 6</textarea>
       this.tickerEl.style.display = "flex";
       this.tickerEl.className = `dock-ticker tone-${state.banner.tone}`;
       this.tickerTextEl.textContent = state.banner.text;
+    } else if (showInlineResume || showCancel || showClearTrace) {
+      this.tickerEl.style.display = "flex";
+      this.tickerEl.className = "dock-ticker tone-info";
+      this.tickerTextEl.textContent = state.activeTool ? "Click any glowing character on the ward." : "Monitoring live ward shift…";
     } else {
       this.tickerEl.style.display = "none";
     }
-    const showInlineResume = state.paused && !state.over && !state.dayHandoff && (!tutStep || tutStep.step === 4);
-    this.tickerResumeBtn.style.display = showInlineResume ? "inline-flex" : "none";
+    this.tickerResumeBtn.style.display     = showInlineResume ? "inline-flex" : "none";
+    this.tickerCancelBtn.style.display     = showCancel ? "inline-flex" : "none";
+    this.tickerClearTraceBtn.style.display = showClearTrace ? "inline-flex" : "none";
 
     this.countSwab.textContent  = String(state.budget.swabs);
     this.countQuar.textContent  = String(state.budget.quarantines);
@@ -606,13 +670,44 @@ ORDER BY total_s DESC LIMIT 6</textarea>
 
     let statusText = "Unscreened";
     let statusCol = "#93a7c4";
-    if (qT !== undefined) { statusText = "Quarantined"; statusCol = "#f5c451"; }
-    else if (isDet || swab?.status === "contagious") { statusText = "Contagious"; statusCol = "#f25f5c"; }
-    else if (swab?.status === "incubating") { statusText = "Incubating"; statusCol = "#e69b38"; }
-    else if (swab?.status === "clean") { statusText = "Clean"; statusCol = "#46cf8e"; }
+    let hintText = "Status unknown — check recent contacts, trace, or run a rapid swab.";
+    if (qT !== undefined) {
+      statusText = "Isolated";
+      statusCol = "#f5c451";
+      hintText = "Isolated in quarantine room — cannot transmit. Release to free bed.";
+    } else if (isDet || swab?.status === "contagious") {
+      statusText = "Contagious";
+      statusCol = "#f25f5c";
+      hintText = "Actively contagious — isolate immediately or trace recent contacts.";
+    } else if (swab?.status === "incubating") {
+      statusText = "Incubating";
+      statusCol = "#e69b38";
+      hintText = "Infected & incubating — will turn contagious soon. Isolate early.";
+    } else if (swab?.status === "clean") {
+      statusText = "Clean";
+      statusCol = "#46cf8e";
+      hintText = "Confirmed negative on swab — safe to leave on duty.";
+    }
 
-    const contacts = (ward.adj.get(id) ?? []).filter(c => c.start <= state.liveT && c.end >= state.liveT - 86_400);
-    const partners = new Set(contacts.map(c => (c.a === id ? c.b : c.a))).size;
+    // Aggregate top 3 recent contacts in the last 24h up to liveT
+    const durByPartner = new Map<number, number>();
+    for (const c of ward.adj.get(id) ?? []) {
+      if (c.start <= state.liveT && c.end >= state.liveT - 86_400) {
+        const other = c.a === id ? c.b : c.a;
+        durByPartner.set(other, (durByPartner.get(other) ?? 0) + c.duration_s);
+      }
+    }
+    const topContacts = [...durByPartner.entries()]
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, 3);
+
+    const contactsHtml = topContacts.length > 0
+      ? topContacts.map(([oid, dur]) => {
+          const op = ward.byId.get(oid);
+          const lbl = op ? `${ROLE_LABEL[op.role]} #${oid}` : `#${oid}`;
+          return `<div class="pcard-c-row"><span>${lbl}</span><span class="pcard-c-dur">${fmtDuration(dur)}</span></div>`;
+        }).join("")
+      : `<div class="pcard-c-row" style="color:var(--muted)"><span>No contacts in last 24 h</span></div>`;
 
     const quarBtnHtml = qT !== undefined
       ? `<button class="pcard-btn quar" data-act="release">Release</button>`
@@ -622,9 +717,16 @@ ORDER BY total_s DESC LIMIT 6</textarea>
     this.personCardEl.innerHTML = `
       <div class="pcard-head">
         <span class="pcard-name">${ROLE_LABEL[person.role]} #${id}</span>
-        <span class="pcard-status" style="color:${statusCol}">${statusText}</span>
+        <div class="pcard-head-right">
+          <span class="pcard-status" style="color:${statusCol}">${statusText}</span>
+          <button class="pcard-close" id="pcard-close-btn" title="Close Inspector">${ICO.close}</button>
+        </div>
       </div>
-      <div class="pcard-meta">${partners} ward contact${partners === 1 ? "" : "s"} in last 24 h</div>
+      <div class="pcard-hint">${hintText}</div>
+      <div class="pcard-contacts">
+        <div class="pcard-c-title">Top Recent Contacts (24h · ${durByPartner.size} total)</div>
+        ${contactsHtml}
+      </div>
       <div class="pcard-actions">
         <button class="pcard-btn swab" data-act="swab" ${state.budget.swabs <= 0 || isDet ? "disabled" : ""}>Swab</button>
         <button class="pcard-btn trc"  data-act="trace" ${state.budget.traces <= 0 ? "disabled" : ""}>Trace</button>
@@ -632,6 +734,9 @@ ORDER BY total_s DESC LIMIT 6</textarea>
       </div>
     `;
 
+    this.personCardEl.querySelector("#pcard-close-btn")!.addEventListener("click", () => {
+      this.setSelectedPerson(null, state, ward);
+    });
     this.personCardEl.querySelectorAll<HTMLButtonElement>(".pcard-btn").forEach(btn => {
       btn.addEventListener("click", () => {
         const act = btn.dataset.act!;
