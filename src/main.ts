@@ -20,6 +20,7 @@ import {
 } from "./ui.js";
 import { sfx } from "./audio.js";
 import { buildTutorialWardJson, TUTORIAL_OUTBREAK_ID } from "./tutorial.js";
+import { buildMegaWardJson, MEGA_OUTBREAK_ID } from "./megaWard.js";
 import {
   advanceClock,
   applyQuarantine,
@@ -63,7 +64,7 @@ interface AppCtx {
   realWardJson: WardJson;
   realWard: Ward;
   ward: Ward;
-  wardMode: "real" | "tutorial";
+  wardMode: "real" | "tutorial" | "mega";
   db: DB;
   sceneMount: HTMLElement;
   scene: WardScene;
@@ -101,10 +102,14 @@ function bindSceneCallbacks(ctx: AppCtx) {
   };
 }
 
-async function switchWardMode(mode: "real" | "tutorial") {
+async function switchWardMode(mode: "real" | "tutorial" | "mega") {
   if (!app || app.wardMode === mode) return;
-  const json = mode === "tutorial" ? buildTutorialWardJson() : app.realWardJson;
-  const ward = mode === "tutorial" ? buildWard(json) : app.realWard;
+  const json = mode === "tutorial"
+    ? buildTutorialWardJson()
+    : mode === "mega"
+      ? buildMegaWardJson()
+      : app.realWardJson;
+  const ward = mode === "real" ? app.realWard : buildWard(json);
   await app.db.loadWard(json);
   app.scene.dispose();
   app.ward = ward;
@@ -179,6 +184,7 @@ async function openMissionSelect() {
   const msEl = document.getElementById("mission-select")!;
   renderMissionSelect(msEl, app.catalogue, app.ward, {
     onStartTutorial: () => { sfx.playCard(); void startTutorial(); },
+    onStartMega: () => { sfx.playCard(); void startMega(); },
     onPick: id => { sfx.playCard(); void startMission(id); },
     onOpenEvidence: () => { sfx.playCard(); void openEvidenceLab(); },
     onOpenSandbox: () => { sfx.playCard(); openSandboxMode(); },
@@ -191,6 +197,17 @@ async function startTutorial() {
   try {
     await switchWardMode("tutorial");
     await startMission(TUTORIAL_OUTBREAK_ID);
+  } finally {
+    if (app) app.busy = false;
+  }
+}
+
+async function startMega() {
+  if (!app || app.busy) return;
+  app.busy = true;
+  try {
+    await switchWardMode("mega");
+    await startMission(MEGA_OUTBREAK_ID);
   } finally {
     if (app) app.busy = false;
   }
@@ -286,6 +303,12 @@ function commitState(next: GameState, snapScene = false) {
       sfx.playAlert();
       const added = next.detected.size - prev.detected.size;
       app.hud.pushFxToast(`+${added} Positive Case Detected`, "positive");
+    } else if (next.feverAlerts.size > prev.feverAlerts.size) {
+      sfx.playAlert();
+      app.hud.pushFxToast("Suspected Fever · Swab to Check!", "contained");
+    } else if (next.avertedRewardsClaimed > prev.avertedRewardsClaimed) {
+      sfx.playAverted();
+      app.hud.pushFxToast(`+1 Quarantine Bed · ${next.avertedRewardsClaimed * 3} Averted!`, "averted");
     } else if (next.poppedAverted.size > prev.poppedAverted.size) {
       sfx.playAverted();
       const added = next.poppedAverted.size - prev.poppedAverted.size;
@@ -672,12 +695,10 @@ function wireEvents(ctx: AppCtx) {
     commitState(setViewTime({ ...ctx.state, paused: true }, ctx.state.viewT - 1_800));
   };
 
-  hud.onCycleSpeed = () => {
+  hud.onSetSpeed = (secsPerRealSec: number) => {
     if (!ctx.state) return;
     sfx.playCard();
-    const idx = SPEEDS.findIndex(sp => sp.secsPerRealSec === ctx.state!.speed);
-    const nextSpd = SPEEDS[(idx + 1) % SPEEDS.length].secsPerRealSec;
-    commitState({ ...ctx.state, speed: nextSpd });
+    commitState({ ...ctx.state, speed: secsPerRealSec });
   };
 
   hud.onSkipNext = () => {
@@ -791,7 +812,7 @@ function wireEvents(ctx: AppCtx) {
 
   hud.onNextMission = () => {
     if (!ctx.state) return;
-    if (ctx.wardMode === "tutorial") {
+    if (ctx.wardMode !== "real") {
       if (ctx.busy) return;
       ctx.busy = true;
       hud.setLoadingTicker("Loading 75-person Lyon ward…");

@@ -348,6 +348,21 @@ export class OverlayLayer {
       }
     }
 
+    for (const [id] of state.feverAlerts) {
+      if (labeledIds.has(id)) continue;
+      const wp = characters.getWorldPos(id, 1.95);
+      if (!wp) continue;
+      const p = project(wp);
+      if (!p.behind) {
+        const person = ward.byId.get(id)!;
+        pins.push({
+          x: p.x, y: p.y, cls: "scene-pin scene-pin-clickable", attrs: `data-person-id="${id}"`, priority: 1,
+          inner: `<div class="pin pin-incubating">FEVER? · ${ROLE_LABEL[person.role]} #${id}</div>`,
+        });
+        labeledIds.add(id);
+      }
+    }
+
     for (const [id, rec] of state.swabbed) {
       if (labeledIds.has(id)) continue;
       const wp = characters.getWorldPos(id, 1.9);

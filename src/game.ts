@@ -24,6 +24,7 @@ import type {
 } from "./types.js";
 import { ROLE_LABEL, fmtShort, fmtTime } from "./fmt.js";
 import { TUTORIAL_OUTBREAK_ID, TUT_FIRST_PAT } from "./tutorial.js";
+import { MEGA_OUTBREAK_ID } from "./megaWard.js";
 
 // ─── Constants ────────────────────────────────────────────────────────────────
 
@@ -31,10 +32,12 @@ export const LATENT_S = 36_000;   // 10 h incubation before contagious
 export const TOTAL_S  = 347_640;  // dataset end timestamp
 
 export const SPEEDS = [
-  { label: "1x",   secsPerRealSec: 120 },
-  { label: "4x",   secsPerRealSec: 480 },
-  { label: "Fast", secsPerRealSec: 1800 },
+  { label: "1x", secsPerRealSec: 120 },
+  { label: "4x", secsPerRealSec: 480 },
 ] as const;
+
+export const DEFAULT_SPEED = SPEEDS[1].secsPerRealSec;
+export const AVERTED_PER_BED_REWARD = 3;
 
 // ─── Deterministic in-browser SIR simulator (Custom Patient Zero Sandbox) ─────
 
@@ -185,6 +188,23 @@ export function buildMissionMeta(outbreak: Outbreak, ward: Ward): MissionMeta {
     };
   }
 
+  if (outbreak.id === MEGA_OUTBREAK_ID) {
+    const firstAlertT = 10 * 3_600 + 15 * 60; // D1 10:15
+    return {
+      id: MEGA_OUTBREAK_ID,
+      title: "Metro General · 3-Source Surge",
+      subtitle: "32-person 2-day hospital surge — 3 independent outbreak sources across ER, Bays & Reception!",
+      difficulty: "Hard",
+      startT: 9 * 3_600 + 50 * 60,
+      minViewT: 8 * 3_600,
+      endT: 86_400 + 16 * 3_600,
+      firstAlertPerson: 5002,
+      firstAlertT,
+      detectDelay: 5_400, // 1.5h symptom lag
+      budgets: { swabs: 10, quarantines: 4, traces: 6 },
+    };
+  }
+
   const obEdges = [...(ward.truth.get(outbreak.id)?.values() ?? [])].sort((a, b) => a.t - b.t);
   const firstEdge = obEdges[0];
   const lastEdge  = obEdges[obEdges.length - 1];
@@ -272,15 +292,17 @@ export function initialState(outbreak: Outbreak, ward: Ward): GameState {
     liveT: mission.startT,
     viewT: mission.startT,
     paused: isTut,
-    speed: isTut ? SPEEDS[1].secsPerRealSec : SPEEDS[0].secsPerRealSec,
+    speed: DEFAULT_SPEED,
     activeTool: null,
     budget: { ...mission.budgets },
     detected,
+    feverAlerts: new Map(),
     swabbed: new Map(),
     quarantined: new Map(),
     traceOverlay: null,
     queryHighlights: new Set(),
     poppedAverted: new Set(),
+    avertedRewardsClaimed: 0,
     alerts,
     banner: {
       text: isTut
@@ -309,6 +331,9 @@ export function computeTimelineOutcomes(
 ): TimelineOutcomes {
   const obEdges = [...(ward.truth.get(outbreak.id)?.values() ?? [])].sort((a, b) => a.t - b.t);
   const infectedAt = new Map<number, number>([[outbreak.origin, outbreak.t0]]);
+  for (const extra of outbreak.extraOrigins ?? []) {
+    if (!infectedAt.has(extra.id)) infectedAt.set(extra.id, extra.t0);
+  }
   const activeEdges: InfectedEdge[] = [];
   const avertedEdges: InfectedEdge[] = [];
   const avertedPeople = new Set<number>();
@@ -408,8 +433,60 @@ export function knownPositives(state: GameState): Map<number, number> {
   return res;
 }
 
+/** True when player's quarantines have blocked every remaining future transmission & alert. */
+export function isOutbreakContained(state: GameState, ward: Ward): boolean {
+  if (state.over || state.quarantined.size === 0) return false;
+  const { mission, outbreak, liveT, quarantined, detected, swabbed } = state;
+  if (!detected.has(mission.firstAlertPerson) && mission.firstAlertT > liveT) return false;
+  const outcomes = computeTimelineOutcomes(ward, outbreak, quarantined);
+  for (const e of outcomes.activeEdges) {
+    if (e.t > liveT) return false;
+    if (
+      e.to !== mission.firstAlertPerson &&
+      !detected.has(e.to) &&
+      !quarantined.has(e.to) &&
+      !swabbed.has(e.to) &&
+      e.t + mission.detectDelay > liveT
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/** Deterministic non-outbreak "Suspected Fever" scares on multi-day shifts (reward swabbing!). */
+export function scheduledFeverScares(
+  mission: MissionMeta,
+  outbreak: Outbreak,
+  ward: Ward,
+): { id: number; t: number }[] {
+  if (mission.id === TUTORIAL_OUTBREAK_ID || mission.endT - mission.startT <= 36_000) return [];
+  const trueInfected = new Set<number>([outbreak.origin, ...(outbreak.extraOrigins ?? []).map(o => o.id)]);
+  for (const e of ward.truth.get(outbreak.id)?.values() ?? []) {
+    trueInfected.add(e.from);
+    trueInfected.add(e.to);
+  }
+  const candidates: { id: number; score: number }[] = [];
+  for (const p of ward.people) {
+    if (trueInfected.has(p.id)) continue;
+    let cCount = 0;
+    for (const c of ward.adj.get(p.id) ?? []) {
+      if (c.start >= mission.minViewT && c.start <= mission.endT) cCount++;
+    }
+    if (cCount > 0) candidates.push({ id: p.id, score: cCount });
+  }
+  candidates.sort((a, b) => (b.score - a.score) || (a.id - b.id));
+  const offsets = [16_200, 50_400]; // +4.5h and +14h after first alert
+  const res: { id: number; t: number }[] = [];
+  for (let i = 0; i < Math.min(2, candidates.length); i++) {
+    const t = mission.firstAlertT + offsets[i];
+    if (t < mission.endT - 3_600) res.push({ id: candidates[i].id, t });
+  }
+  return res;
+}
+
 export function nextEventTime(state: GameState, ward: Ward): number {
-  const { mission, outbreak, liveT, quarantined, detected, poppedAverted } = state;
+  const { mission, outbreak, liveT, quarantined, detected, swabbed, feverAlerts, poppedAverted } = state;
   const outcomes = computeTimelineOutcomes(ward, outbreak, quarantined);
   let nextT = mission.endT;
 
@@ -426,6 +503,20 @@ export function nextEventTime(state: GameState, ward: Ward): number {
   for (const e of outcomes.avertedEdges) {
     if (!poppedAverted.has(edgeKey(e)) && e.t > liveT && e.t < nextT) {
       nextT = e.t;
+    }
+  }
+  if (!isOutbreakContained(state, ward)) {
+    for (const sc of scheduledFeverScares(mission, outbreak, ward)) {
+      if (
+        sc.t > liveT &&
+        sc.t < nextT &&
+        !feverAlerts.has(sc.id) &&
+        !swabbed.has(sc.id) &&
+        !quarantined.has(sc.id) &&
+        !detected.has(sc.id)
+      ) {
+        nextT = sc.t;
+      }
     }
   }
   const nextMidnight = (state.lastRefreshDay + 1) * 86_400;
@@ -470,7 +561,9 @@ export function advanceClock(
   let nextLiveT = targetT;
   let paused: boolean = state.paused;
   let detected = state.detected;
+  let feverAlerts = state.feverAlerts;
   let poppedAverted = state.poppedAverted;
+  let avertedRewardsClaimed = state.avertedRewardsClaimed;
   let alerts = state.alerts;
   let banner = state.banner;
   let budget = state.budget;
@@ -494,6 +587,29 @@ export function advanceClock(
     }
   }
 
+  // Every 3 averted transmissions earns +1 Quarantine Bed (up to cap 6)
+  const earnedMilestones = Math.floor(poppedAverted.size / AVERTED_PER_BED_REWARD);
+  if (earnedMilestones > avertedRewardsClaimed) {
+    const newlyEarned = earnedMilestones - avertedRewardsClaimed;
+    avertedRewardsClaimed = earnedMilestones;
+    const nextQuar = Math.min(6, budget.quarantines + newlyEarned);
+    const added = nextQuar - budget.quarantines;
+    if (added > 0) {
+      budget = { ...budget, quarantines: nextQuar };
+      alerts = pushAlert(alerts, {
+        id: `qbonus-${earnedMilestones}`,
+        t: targetT,
+        personId: outbreak.origin,
+        kind: "contained",
+        message: `Bonus: +${added} Quarantine Bed (${earnedMilestones * AVERTED_PER_BED_REWARD} transmissions averted!)`,
+      });
+      banner = {
+        text: `${earnedMilestones * AVERTED_PER_BED_REWARD} transmissions averted — unlocked +${added} Quarantine Bed!`,
+        tone: "success",
+      };
+    }
+  }
+
   const pendingAlerts: { id: number; t: number; isFirst: boolean }[] = [];
   if (!detected.has(mission.firstAlertPerson) && mission.firstAlertT <= targetT) {
     pendingAlerts.push({ id: mission.firstAlertPerson, t: mission.firstAlertT, isFirst: true });
@@ -512,15 +628,29 @@ export function advanceClock(
   }
   pendingAlerts.sort((a, b) => a.t - b.t);
 
+  const containedNow = isOutbreakContained(state, ward);
+  const pendingFevers = containedNow
+    ? []
+    : scheduledFeverScares(mission, outbreak, ward).filter(
+        sc =>
+          sc.t > state.liveT &&
+          sc.t <= targetT &&
+          !feverAlerts.has(sc.id) &&
+          !state.swabbed.has(sc.id) &&
+          !state.quarantined.has(sc.id) &&
+          !detected.has(sc.id),
+      );
+
   const nextMidnight = (lastRefreshDay + 1) * 86_400;
   const crossedNewDay = nextMidnight <= targetT && nextMidnight < mission.endT;
-  const firstAlertBeforeMidnight = pendingAlerts.length > 0 && pendingAlerts[0].t < nextMidnight;
+  const firstAlertT = pendingAlerts.length > 0 ? pendingAlerts[0].t : Infinity;
+  const firstFeverT = pendingFevers.length > 0 ? pendingFevers[0].t : Infinity;
 
-  if (crossedNewDay && !firstAlertBeforeMidnight) {
+  if (crossedNewDay && nextMidnight <= firstAlertT && nextMidnight <= firstFeverT) {
     const newDayIdx = lastRefreshDay + 1;
     nextLiveT = Math.max(state.liveT, nextMidnight);
     const nextSwabs = Math.min(10, budget.swabs + 2);
-    const nextQuar  = Math.min(5, budget.quarantines + 1);
+    const nextQuar  = Math.min(6, budget.quarantines + 1);
     const nextTrace = Math.min(6, budget.traces + 1);
     const swabsAdded  = nextSwabs - budget.swabs;
     const quarAdded   = nextQuar - budget.quarantines;
@@ -541,7 +671,7 @@ export function advanceClock(
       text: `Day ${newDayIdx + 1} Morning Shift Handoff — supplies refreshed!`,
       tone: "info",
     };
-  } else if (pendingAlerts.length > 0) {
+  } else if (firstAlertT <= firstFeverT && pendingAlerts.length > 0) {
     const first = pendingAlerts[0];
     nextLiveT = Math.max(state.liveT, first.t);
     detected = new Map(state.detected);
@@ -560,6 +690,24 @@ export function advanceClock(
       personId: first.id,
       kind: "positive",
       message: `${ROLE_LABEL[p.role]} #${p.id} tested POSITIVE (${fmtShort(first.t)})`,
+    });
+  } else if (pendingFevers.length > 0) {
+    const sc = pendingFevers[0];
+    nextLiveT = Math.max(state.liveT, sc.t);
+    feverAlerts = new Map(state.feverAlerts);
+    feverAlerts.set(sc.id, sc.t);
+    paused = true;
+    const p = ward.byId.get(sc.id)!;
+    banner = {
+      text: `Suspected Fever: ${ROLE_LABEL[p.role]} #${p.id} reported chills — Swab [1] before isolating (could be a false alarm)!`,
+      tone: "alert",
+    };
+    alerts = pushAlert(alerts, {
+      id: `fev-${sc.id}-${sc.t}`,
+      t: sc.t,
+      personId: sc.id,
+      kind: "contained",
+      message: `Suspected Fever: ${ROLE_LABEL[p.role]} #${p.id} — swab to confirm`,
     });
   }
 
@@ -582,7 +730,9 @@ export function advanceClock(
     viewT: wasFollowingLive ? nextLiveT : Math.min(state.viewT, nextLiveT),
     paused,
     detected,
+    feverAlerts,
     poppedAverted,
+    avertedRewardsClaimed,
     alerts,
     banner,
     budget,
@@ -623,15 +773,26 @@ export function applySwab(
     };
   }
   const outcomes = computeTimelineOutcomes(ward, state.outbreak, state.quarantined);
-  const actualInfAt = outcomes.infectedAt.has(personId) ? infectedAtFromDb : null;
+  const actualInfAt = outcomes.infectedAt.has(personId)
+    ? (infectedAtFromDb ?? outcomes.infectedAt.get(personId)!)
+    : null;
   const status = clinicalStatusAt(actualInfAt, state.liveT);
 
   const swabbed = new Map(state.swabbed);
   swabbed.set(personId, { personId, status, atT: state.liveT, infectedAt: actualInfAt });
 
+  const wasFeverScare = state.feverAlerts.has(personId);
+  let feverAlerts = state.feverAlerts;
+  if (wasFeverScare) {
+    feverAlerts = new Map(state.feverAlerts);
+    feverAlerts.delete(personId);
+  }
+
   const msg =
     status === "clean"
-      ? `Swab ${ROLE_LABEL[p.role]} #${p.id}: CLEAN at ${fmtShort(state.liveT)}.`
+      ? (wasFeverScare
+        ? `False alarm! ${ROLE_LABEL[p.role]} #${p.id} swabbed CLEAN — good call checking before isolating!`
+        : `Swab ${ROLE_LABEL[p.role]} #${p.id}: CLEAN at ${fmtShort(state.liveT)}.`)
       : status === "incubating"
         ? `Swab ${ROLE_LABEL[p.role]} #${p.id}: INCUBATING! Isolate before they turn contagious!`
         : `Swab ${ROLE_LABEL[p.role]} #${p.id}: CONTAGIOUS right now! Quarantine immediately!`;
@@ -640,8 +801,9 @@ export function applySwab(
     ...state,
     budget: { ...state.budget, swabs: state.budget.swabs - 1 },
     swabbed,
+    feverAlerts,
     activeTool: null,
-    banner: { text: msg, tone: status === "clean" ? "info" : "alert" },
+    banner: { text: msg, tone: status === "clean" ? (wasFeverScare ? "success" : "info") : "alert" },
     alerts: pushAlert(state.alerts, {
       id: `swab-${personId}-${state.liveT}`,
       t: state.liveT,
@@ -704,6 +866,12 @@ export function applyQuarantine(
   const quarantined = new Map(state.quarantined);
   quarantined.set(personId, state.liveT);
 
+  let feverAlerts = state.feverAlerts;
+  if (feverAlerts.has(personId)) {
+    feverAlerts = new Map(state.feverAlerts);
+    feverAlerts.delete(personId);
+  }
+
   const p = ward.byId.get(personId)!;
   const isCleanSwab = state.swabbed.get(personId)?.status === "clean";
   const isTut = state.outbreak.id === TUTORIAL_OUTBREAK_ID;
@@ -723,6 +891,7 @@ export function applyQuarantine(
     ...state,
     budget: { ...state.budget, quarantines: state.budget.quarantines - 1 },
     quarantined,
+    feverAlerts,
     activeTool: null,
     traceOverlay: clearTrace ? null : state.traceOverlay,
     banner: { text: msg, tone: isCleanSwab ? "info" : "success" },
@@ -815,15 +984,20 @@ export function buildExposureCsv(state: GameState, ward: Ward): string {
 
 export function evaluateBenchmark(state: GameState, ward: Ward): PolicyBenchmark {
   const obEdges = [...(ward.truth.get(state.outbreak.id)?.values() ?? [])];
+  const extraCount = state.outbreak.extraOrigins?.length ?? 0;
   const baselineSecondary = obEdges.length;
-  const baselineCases = baselineSecondary + 1;
+  const baselineCases = baselineSecondary + 1 + extraCount;
 
   const outcomes = computeTimelineOutcomes(ward, state.outbreak, state.quarantined);
   const yourAverted = outcomes.avertedEdges.length;
   const yourCases = outcomes.infectedAt.size;
   const yourQuarantined = state.quarantined.size;
 
-  const truthInfected = new Set<number>([state.outbreak.origin, ...obEdges.map(e => e.to)]);
+  const truthInfected = new Set<number>([
+    state.outbreak.origin,
+    ...(state.outbreak.extraOrigins ?? []).map(o => o.id),
+    ...obEdges.map(e => e.to),
+  ]);
   let unnecessaryQuarantines = 0;
   for (const qId of state.quarantined.keys()) {
     if (!truthInfected.has(qId)) unnecessaryQuarantines++;

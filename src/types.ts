@@ -17,9 +17,11 @@ export interface Contact {
 }
 
 export interface Outbreak {
-  id: string;       // "ob-1" … "ob-5" or "custom-..."
-  origin: number;   // person id of patient zero
-  t0: number;       // infection time of patient zero (seconds)
+  id: string;       // "ob-1" … "ob-5", "mega-1", "tut-0", or "custom-..."
+  origin: number;   // person id of primary patient zero
+  t0: number;       // infection time of primary patient zero (seconds)
+  /** Additional independent outbreak sources (multi-wave / multi-entry surges) */
+  extraOrigins?: { id: number; t0: number }[];
   infected_count: number;
   beta: number;
   seed: number;
@@ -172,12 +174,14 @@ export interface GameState {
   /** CCTV playback cursor (<= liveT) — freely scrubbable into the past */
   viewT: number;
   paused: boolean;
-  /** Simulated seconds per real second (e.g., 120 = 1x, 480 = 4x, 1800 = Fast) */
+  /** Simulated seconds per real second (120 = 1x, 480 = 4x default) */
   speed: number;
   activeTool: ToolId;
   budget: { swabs: number; quarantines: number; traces: number };
   /** People who have been revealed positive via symptom onset (id → detectedAtT) */
   detected: Map<number, number>;
+  /** Unconfirmed fever alerts (false-alarm scares that require swabbing to verify) */
+  feverAlerts: Map<number, number>;
   /** People explicitly swabbed by the player (id → latest SwabRecord) */
   swabbed: Map<number, SwabRecord>;
   /** People quarantined by the player (id → quarantinedAtT) */
@@ -188,6 +192,8 @@ export interface GameState {
   queryHighlights: Set<number>;
   /** Set of averted edge keys (`from-to`) already popped as shield notifications */
   poppedAverted: Set<string>;
+  /** Count of 3-averted quarantine bed bonuses already claimed */
+  avertedRewardsClaimed: number;
   /** Recent toast/event feed (newest first) */
   alerts: AlertEvent[];
   /** Banner message shown until dismissed or next action */
@@ -261,7 +267,7 @@ export interface WorkerError {
 export interface WardJson {
   people:     { id: number; role: string }[];
   contacts:   { a: number; b: number; start: number; end: number; duration_s: number; day: number }[];
-  outbreaks:  { id: string; origin: number; t0: number; infected_count: number; beta: number; seed: number }[];
+  outbreaks:  Outbreak[];
   infected:   { outbreak: string; from: number; to: number; t: number; via_start: number; via_end: number }[];
   policyRuns?: PolicyRun[];
 }

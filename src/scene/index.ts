@@ -165,6 +165,7 @@ export class WardScene {
     // Pin clinically relevant, traced, and Cypher-query-highlighted people
     const pinned = new Set<number>([
       ...state.detected.keys(),
+      ...state.feverAlerts.keys(),
       ...state.swabbed.keys(),
       ...state.quarantined.keys(),
       ...state.queryHighlights,
@@ -178,6 +179,9 @@ export class WardScene {
     const highlights = new Map<number, HighlightKind>();
     for (const id of state.queryHighlights) {
       highlights.set(id, "query-hit");
+    }
+    for (const [id] of state.feverAlerts) {
+      highlights.set(id, "incubating");
     }
     for (const [id, rec] of state.swabbed) {
       highlights.set(id, rec.status === "clean" ? "clean" : rec.status === "incubating" ? "incubating" : "positive");

@@ -270,4 +270,62 @@ describe("Live Shift Commander Engine (all 5 real missions + multi-hop + sandbox
     }
     expect(sawHandoff).toBe(true);
   });
+
+  it("defaults to 4x speed, rewards +1 Quarantine Bed every 3 averted, and runs 3-source Metro General Surge cleanly", async () => {
+    const { buildMegaWardJson, MEGA_SRC_1, MEGA_SRC_2, MEGA_SRC_3 } = await import("./megaWard.js");
+    const { DEFAULT_SPEED, isOutbreakContained } = await import("./game.js");
+    const megaWard = buildWard(buildMegaWardJson());
+    expect(megaWard.people.length).toBe(32);
+
+    let s = initialState(megaWard.outbreaks[0], megaWard);
+    expect(s.speed).toBe(DEFAULT_SPEED);
+    expect(s.speed).toBe(480);
+
+    // Advance to Wave 1 first alert (D1 10:15)
+    s = advanceClock(s, megaWard, s.mission.firstAlertT - s.liveT + 10);
+    expect(s.detected.has(5002)).toBe(true);
+
+    // Isolate Source 1 (#5011) -> NOT fully contained because Sources 2 & 3 are independent!
+    s = applyQuarantine(s, megaWard, MEGA_SRC_1);
+    expect(isOutbreakContained(s, megaWard)).toBe(false);
+
+    // Advance through Wave 1 averted transmissions -> 3+ averted earns +1 Quarantine Bed!
+    const bedsAfterQ1 = s.budget.quarantines;
+    s = { ...s, paused: false };
+    let sawFever = false;
+    let sawBedReward = false;
+    let guard = 0;
+    while (!s.over && guard++ < 60) {
+      const nt = nextEventTime(s, megaWard);
+      s = advanceClock(s, megaWard, Math.max(60, nt - s.liveT + 1));
+      if (s.avertedRewardsClaimed >= 1 && !sawBedReward) {
+        sawBedReward = true;
+        expect(s.budget.quarantines).toBeGreaterThan(bedsAfterQ1);
+      }
+      if (s.feverAlerts.size > 0) {
+        sawFever = true;
+        const fid = [...s.feverAlerts.keys()][0];
+        s = applySwab(s, megaWard, fid, null, dummyCypher);
+        expect(s.feverAlerts.has(fid)).toBe(false);
+        expect(s.swabbed.get(fid)?.status).toBe("clean");
+      }
+      // When Wave 2 (#5009) alerts, isolate independent Source 2 (#5022)
+      if (s.detected.has(5009) && !s.quarantined.has(MEGA_SRC_2)) {
+        s = applyQuarantine(s, megaWard, MEGA_SRC_2);
+      }
+      // When Wave 3 (#5017) alerts on Day 2, isolate independent Source 3 (#5029) & silent #5026
+      if (s.detected.has(5017) && !s.quarantined.has(MEGA_SRC_3)) {
+        s = applyQuarantine(s, megaWard, MEGA_SRC_3);
+        s = applyQuarantine(s, megaWard, 5026);
+        expect(isOutbreakContained(s, megaWard)).toBe(true);
+      }
+      if (s.dayHandoff) s = { ...s, dayHandoff: null, paused: false };
+      if (s.paused && !s.over) s = { ...s, paused: false };
+    }
+    expect(sawBedReward).toBe(true);
+    expect(sawFever).toBe(true);
+    expect(s.over).toBe(true);
+    const bench = evaluateBenchmark(s, megaWard);
+    expect(bench.rank).toBe("Gold");
+  });
 });

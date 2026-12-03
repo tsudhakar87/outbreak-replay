@@ -10,7 +10,7 @@ import type {
   ToolId,
   Ward,
 } from "./types.js";
-import { evaluateBenchmark, nextEventTime, SPEEDS } from "./game.js";
+import { evaluateBenchmark, isOutbreakContained, nextEventTime, SPEEDS } from "./game.js";
 import { fmtDuration, fmtShort, fmtTime, ROLE_LABEL } from "./fmt.js";
 import { getTutorialStep, TUTORIAL_OUTBREAK_ID } from "./tutorial.js";
 
@@ -81,7 +81,7 @@ export type CypherPresetId = "hubs" | "twohop" | "writeback" | "shootout";
 export class GameHUD {
   onTogglePlay:    (() => void) | null = null;
   onRewind:        (() => void) | null = null;
-  onCycleSpeed:    (() => void) | null = null;
+  onSetSpeed:      ((secsPerRealSec: number) => void) | null = null;
   onSkipNext:      (() => void) | null = null;
   onScrub:         ((t: number) => void) | null = null;
   onJumpLive:      (() => void) | null = null;
@@ -123,7 +123,8 @@ export class GameHUD {
   private cctvToggleBtn!: HTMLButtonElement;
   private cctvDrawerEl!: HTMLElement;
   private playBtn!: HTMLButtonElement;
-  private speedBtn!: HTMLButtonElement;
+  private speed1xBtn!: HTMLButtonElement;
+  private speed4xBtn!: HTMLButtonElement;
   private skipBtn!: HTMLButtonElement;
   private clockEl!: HTMLElement;
   private modeEl!: HTMLElement;
@@ -135,6 +136,7 @@ export class GameHUD {
   private tickerEl!: HTMLElement;
   private tickerTextEl!: HTMLElement;
   private tickerResumeBtn!: HTMLButtonElement;
+  private tickerFastFwdBtn!: HTMLButtonElement;
   private tickerCancelBtn!: HTMLButtonElement;
   private tickerClearTraceBtn!: HTMLButtonElement;
   private personCardEl!: HTMLElement;
@@ -200,7 +202,10 @@ export class GameHUD {
               <div class="cctv-controls">
                 <button class="cctv-btn cctv-btn-play" id="btn-play" title="Play / Pause [Space]">${ICO.play}<span>Play</span></button>
                 <button class="cctv-btn cctv-btn-skip" id="btn-skip" title="Jump to next alert or averted event">${ICO.skip}<span>Next</span></button>
-                <button class="cctv-btn" id="btn-speed" title="Playback Speed">1x</button>
+                <div class="speed-seg" role="group" aria-label="Shift Speed">
+                  <button class="speed-seg-btn" id="btn-speed-1x" title="1x Shift Speed">1x</button>
+                  <button class="speed-seg-btn active" id="btn-speed-4x" title="4x Shift Speed (Default)">4x</button>
+                </div>
                 <button class="cctv-btn" id="btn-cctv-toggle" title="Toggle CCTV Rewind Scrubber">${ICO.rewind}<span>CCTV</span></button>
               </div>
               <div class="cctv-clock-wrap">
@@ -229,6 +234,7 @@ export class GameHUD {
       <div class="hud-dock-wrap hud-box">
         <div class="dock-ticker tone-info" id="hud-banner">
           <span class="tk-msg"><span class="tk-dot"></span><span id="hud-banner-text">Monitoring live ward shift…</span></span>
+          <button class="ticker-contained-btn" id="hud-fastfwd-btn" style="display:none">Outbreak Contained · Fast-Forward ⏭</button>
           <button class="ticker-resume-btn" id="hud-resume-btn" style="display:none">Resume Shift ▶</button>
           <button class="ticker-chip" id="hud-cancel-tool-btn" style="display:none">Cancel [Esc]</button>
           <button class="ticker-chip" id="hud-clear-trace-btn" style="display:none">× Clear Trace</button>
@@ -296,7 +302,8 @@ ORDER BY total_s DESC LIMIT 6</textarea>
     this.cctvToggleBtn       = q("#btn-cctv-toggle");
     this.cctvDrawerEl        = q("#cctv-drawer");
     this.playBtn             = q("#btn-play");
-    this.speedBtn            = q("#btn-speed");
+    this.speed1xBtn          = q("#btn-speed-1x");
+    this.speed4xBtn          = q("#btn-speed-4x");
     this.skipBtn             = q("#btn-skip");
     this.clockEl             = q("#hud-clock");
     this.modeEl              = q("#hud-mode");
@@ -308,6 +315,7 @@ ORDER BY total_s DESC LIMIT 6</textarea>
     this.tickerEl            = q("#hud-banner");
     this.tickerTextEl        = q("#hud-banner-text");
     this.tickerResumeBtn     = q("#hud-resume-btn");
+    this.tickerFastFwdBtn    = q("#hud-fastfwd-btn");
     this.tickerCancelBtn     = q("#hud-cancel-tool-btn");
     this.tickerClearTraceBtn = q("#hud-clear-trace-btn");
     this.personCardEl        = q("#hud-person-card");
@@ -367,7 +375,8 @@ ORDER BY total_s DESC LIMIT 6</textarea>
     q("#btn-debrief").addEventListener("click", () => { closeMenu(); this.onFinishEarly?.(); });
     this.debriefPillBtn.addEventListener("click", () => this.onFinishEarly?.());
     this.playBtn.addEventListener("click", () => this.onTogglePlay?.());
-    this.speedBtn.addEventListener("click", () => this.onCycleSpeed?.());
+    this.speed1xBtn.addEventListener("click", () => this.onSetSpeed?.(SPEEDS[0].secsPerRealSec));
+    this.speed4xBtn.addEventListener("click", () => this.onSetSpeed?.(SPEEDS[1].secsPerRealSec));
     this.skipBtn.addEventListener("click", () => this.onSkipNext?.());
     this.modeEl.addEventListener("click", () => this.onJumpLive?.());
     this.scrubInput.addEventListener("input", () => this.onScrub?.(Number(this.scrubInput.value)));
@@ -402,6 +411,7 @@ ORDER BY total_s DESC LIMIT 6</textarea>
       }, 1500);
     });
     this.tickerResumeBtn.addEventListener("click", () => this.onTogglePlay?.());
+    this.tickerFastFwdBtn.addEventListener("click", () => this.onFinishEarly?.());
     this.tickerCancelBtn.addEventListener("click", () => this.onCancelTool?.());
     this.tickerClearTraceBtn.addEventListener("click", () => this.onClearTrace?.());
   }
@@ -480,8 +490,8 @@ ORDER BY total_s DESC LIMIT 6</textarea>
       : `${ICO.pause}<span>Pause</span>`;
     this.playBtn.classList.toggle("is-paused", state.paused);
 
-    const spd = SPEEDS.find(s => s.secsPerRealSec === state.speed) ?? SPEEDS[0];
-    this.speedBtn.textContent = spd.label;
+    this.speed1xBtn.classList.toggle("active", state.speed <= SPEEDS[0].secsPerRealSec);
+    this.speed4xBtn.classList.toggle("active", state.speed > SPEEDS[0].secsPerRealSec);
 
     const nextT = nextEventTime(state, ward);
     this.skipBtn.disabled = state.over || nextT <= state.liveT + 30;
@@ -514,7 +524,9 @@ ORDER BY total_s DESC LIMIT 6</textarea>
     this.debriefPillBtn.style.display = state.over ? "inline-flex" : "none";
 
     const tutStep = getTutorialStep(state);
-    const showInlineResume = state.paused && !state.over && !state.dayHandoff && (!tutStep || tutStep.step === 4);
+    const contained = !tutStep && isOutbreakContained(state, ward);
+    const showFastFwd = contained && !state.over && !state.dayHandoff;
+    const showInlineResume = state.paused && !state.over && !state.dayHandoff && !showFastFwd && (!tutStep || tutStep.step === 4);
     const showCancel = Boolean(state.activeTool) && !state.over;
     const showClearTrace = Boolean(state.traceOverlay) && !state.over;
 
@@ -522,6 +534,10 @@ ORDER BY total_s DESC LIMIT 6</textarea>
       this.tickerEl.style.display = "flex";
       this.tickerEl.className = `dock-ticker tone-${tutStep.step === 1 ? "alert" : "info"}`;
       this.tickerTextEl.textContent = tutStep.text;
+    } else if (showFastFwd) {
+      this.tickerEl.style.display = "flex";
+      this.tickerEl.className = "dock-ticker tone-success";
+      this.tickerTextEl.textContent = "All active transmissions blocked — watch AVERTED shields or fast-forward!";
     } else if (state.banner) {
       this.tickerEl.style.display = "flex";
       this.tickerEl.className = `dock-ticker tone-${state.banner.tone}`;
@@ -533,6 +549,7 @@ ORDER BY total_s DESC LIMIT 6</textarea>
     } else {
       this.tickerEl.style.display = "none";
     }
+    this.tickerFastFwdBtn.style.display    = showFastFwd ? "inline-flex" : "none";
     this.tickerResumeBtn.style.display     = showInlineResume ? "inline-flex" : "none";
     this.tickerCancelBtn.style.display     = showCancel ? "inline-flex" : "none";
     this.tickerClearTraceBtn.style.display = showClearTrace ? "inline-flex" : "none";
@@ -664,6 +681,7 @@ ORDER BY total_s DESC LIMIT 6</textarea>
     }
 
     const isDet = state.detected.has(id);
+    const isFever = state.feverAlerts.has(id);
     const swab  = state.swabbed.get(id);
     const qT    = state.quarantined.get(id);
 
@@ -686,6 +704,10 @@ ORDER BY total_s DESC LIMIT 6</textarea>
       statusText = "Clean";
       statusCol = "#46cf8e";
       hintText = "Confirmed negative on swab — safe to leave on duty.";
+    } else if (isFever) {
+      statusText = "Fever?";
+      statusCol = "#e69b38";
+      hintText = "Reported chills/fever — swab first to rule out a false alarm before isolating!";
     }
 
     // Aggregate top 3 recent contacts in the last 24h up to liveT
@@ -851,6 +873,7 @@ export function renderMissionSelect(
   ward: Ward,
   handlers: {
     onStartTutorial: () => void;
+    onStartMega: () => void;
     onPick: (outbreakId: string) => void;
     onOpenEvidence: () => void;
     onOpenSandbox: () => void;
@@ -880,6 +903,19 @@ export function renderMissionSelect(
         </div>
       </button>
 
+      <button class="mission-btn" id="ms-mega-btn" style="border-color:#c47a3b;background:linear-gradient(135deg,#2a1e24 0%,#1c243a 100%)">
+        <div class="mb-left">
+          <div class="mb-title">
+            <span>Metro General · 3-Source Surge</span>
+            <span class="diff-pill diff-Hard">3 Sources</span>
+          </div>
+          <div class="mb-sub">32-person 2-day hospital surge — 3 independent outbreak waves + fever false alarms!</div>
+        </div>
+        <div class="mb-meta" style="color:var(--gold)">
+          3 waves<br/>32 people
+        </div>
+      </button>
+
       <div class="ms-grid" id="ms-grid"></div>
 
       <div class="ms-extra-row">
@@ -896,6 +932,10 @@ export function renderMissionSelect(
   container.querySelector("#ms-tut-btn")!.addEventListener("click", () => {
     container.style.display = "none";
     handlers.onStartTutorial();
+  });
+  container.querySelector("#ms-mega-btn")!.addEventListener("click", () => {
+    container.style.display = "none";
+    handlers.onStartMega();
   });
 
   const grid = container.querySelector("#ms-grid")!;
