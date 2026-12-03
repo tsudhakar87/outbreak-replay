@@ -10,7 +10,7 @@ import type {
   ToolId,
   Ward,
 } from "./types.js";
-import { computeTimelineOutcomes, evaluateBenchmark, nextEventTime, SPEEDS } from "./game.js";
+import { evaluateBenchmark, nextEventTime, SPEEDS } from "./game.js";
 import { fmtShort, fmtTime, ROLE_LABEL } from "./fmt.js";
 import { getTutorialStep, TUTORIAL_OUTBREAK_ID } from "./tutorial.js";
 
@@ -32,6 +32,7 @@ const ICO = {
   bolt:    `<svg width="11" height="11" viewBox="0 0 24 24" fill="currentColor"><path d="M13 2L4 14h7l-1 8 9-12h-7l1-8z"/></svg>`,
   chevR:   `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"/></svg>`,
   chevD:   `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>`,
+  gear:    `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>`,
 };
 
 // ─── Crisp inline SVGs for the 3 chunky Action Cards ──────────────────────────
@@ -110,6 +111,8 @@ export class GameHUD {
   private lastDayHandoffShown = 0;
 
   // Cached DOM refs
+  private gearBtn!: HTMLButtonElement;
+  private settingsMenu!: HTMLElement;
   private caseTitleEl!: HTMLElement;
   private muteBtn!: HTMLButtonElement;
   private playBtn!: HTMLButtonElement;
@@ -120,9 +123,7 @@ export class GameHUD {
   private scrubInput!: HTMLInputElement;
   private scrubMinEl!: HTMLElement;
   private scrubMaxEl!: HTMLElement;
-  private metricInfEl!: HTMLElement;
-  private metricAvEl!: HTMLElement;
-  private metricQuarEl!: HTMLElement;
+  private debriefPillBtn!: HTMLButtonElement;
   private toastsEl!: HTMLElement;
   private tickerEl!: HTMLElement;
   private tickerTextEl!: HTMLElement;
@@ -156,14 +157,20 @@ export class GameHUD {
 
   private _mountHUD(): void {
     this.hudEl.innerHTML = `
-      <!-- Top-Left Brand + Compact Segmented Hardware Strip -->
+      <!-- Top-Left Brand + Compact Settings Gear Menu -->
       <div class="hud-brand hud-box">
-        <div class="brand-title">OUTBREAK <span>REPLAY</span></div>
-        <div class="seg-bar">
-          <span class="seg-case" id="hud-case-title">Case 01</span>
-          <button class="seg-btn" id="hud-cases-btn" title="Switch Case">${ICO.grid}<span>Cases</span></button>
-          <button class="seg-btn" id="hud-cam-btn" title="Reset Camera">${ICO.camera}</button>
-          <button class="seg-btn" id="hud-mute-btn" title="Toggle Sound">${ICO.volOn}</button>
+        <div class="brand-row">
+          <div class="brand-title">OUTBREAK <span>REPLAY</span></div>
+          <button class="gear-btn" id="hud-gear-btn" title="Case & Settings">${ICO.gear}</button>
+          <div class="settings-menu hw-panel" id="hud-settings-menu">
+            <div class="sm-head" id="hud-case-title">Case 01</div>
+            <button class="sm-item" id="hud-cases-btn">${ICO.grid}<span>Switch Case</span></button>
+            <button class="sm-item" id="hud-mute-btn">${ICO.volOn}<span>Sound: On</span></button>
+            <button class="sm-item" id="hud-cam-btn">${ICO.camera}<span>Reset Camera</span></button>
+            <div class="sm-sep"></div>
+            <button class="sm-item" id="btn-csv">${ICO.csv}<span>Export Exposure CSV</span></button>
+            <button class="sm-item" id="btn-debrief">${ICO.chart}<span>End Shift &amp; Debrief</span></button>
+          </div>
         </div>
         <div class="role-legend">
           <span><i class="dot dot-nur"></i>Nurse</span>
@@ -194,31 +201,9 @@ export class GameHUD {
         </div>
       </div>
 
-      <!-- Top-Right Outbreak Scorecard & Toasts -->
+      <!-- Top-Right Live Event Toasts (+ View Debrief button only after shift ends) -->
       <div class="hud-score hud-box">
-        <div class="score-card hw-panel">
-          <div class="score-header">
-            <span>Scorecard</span>
-            <div class="score-actions">
-              <button class="mini-btn" id="btn-csv" title="Export Test & Isolate CSV">${ICO.csv}CSV</button>
-              <button class="mini-btn" id="btn-debrief">Debrief</button>
-            </div>
-          </div>
-          <div class="score-metrics">
-            <div class="metric">
-              <span class="metric-val val-coral" id="m-inf">0</span>
-              <span class="metric-lbl">Detected</span>
-            </div>
-            <div class="metric">
-              <span class="metric-val val-mint" id="m-av">0</span>
-              <span class="metric-lbl">Averted</span>
-            </div>
-            <div class="metric">
-              <span class="metric-val val-gold" id="m-quar">0</span>
-              <span class="metric-lbl">Isolated</span>
-            </div>
-          </div>
-        </div>
+        <button class="cctv-btn cctv-btn-play" id="btn-debrief-pill" style="display:none;min-width:auto;padding:5px 12px">${ICO.chart}<span>View Debrief</span></button>
         <div class="toast-list" id="hud-toasts"></div>
       </div>
 
@@ -287,6 +272,8 @@ ORDER BY total_s DESC LIMIT 6</textarea>
     `;
 
     const q = <T extends HTMLElement>(sel: string) => this.hudEl.querySelector(sel) as T;
+    this.gearBtn         = q("#hud-gear-btn");
+    this.settingsMenu    = q("#hud-settings-menu");
     this.caseTitleEl     = q("#hud-case-title");
     this.muteBtn         = q("#hud-mute-btn");
     this.playBtn         = q("#btn-play");
@@ -297,9 +284,7 @@ ORDER BY total_s DESC LIMIT 6</textarea>
     this.scrubInput      = q("#cctv-scrub");
     this.scrubMinEl      = q("#scrub-min");
     this.scrubMaxEl      = q("#scrub-max");
-    this.metricInfEl     = q("#m-inf");
-    this.metricAvEl      = q("#m-av");
-    this.metricQuarEl    = q("#m-quar");
+    this.debriefPillBtn  = q("#btn-debrief-pill");
     this.toastsEl        = q("#hud-toasts");
     this.tickerEl        = q("#hud-banner");
     this.tickerTextEl    = q("#hud-banner-text");
@@ -322,15 +307,30 @@ ORDER BY total_s DESC LIMIT 6</textarea>
     this.cypherHitBar    = q("#cypher-hit-bar");
     this.cypherCopyBtn   = q("#cypher-copy");
 
-    q("#hud-cases-btn").addEventListener("click", () => this.onOpenMissions?.());
-    q("#hud-cam-btn").addEventListener("click", () => this.onResetCam?.());
+    const closeMenu = () => {
+      this.settingsMenu.classList.remove("open");
+      this.gearBtn.classList.remove("open");
+    };
+    this.gearBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const willOpen = !this.settingsMenu.classList.contains("open");
+      this.settingsMenu.classList.toggle("open", willOpen);
+      this.gearBtn.classList.toggle("open", willOpen);
+    });
+    document.addEventListener("click", (e) => {
+      if (!this.settingsMenu.contains(e.target as Node) && e.target !== this.gearBtn) closeMenu();
+    });
+
+    q("#hud-cases-btn").addEventListener("click", () => { closeMenu(); this.onOpenMissions?.(); });
+    q("#hud-cam-btn").addEventListener("click", () => { closeMenu(); this.onResetCam?.(); });
     this.muteBtn.addEventListener("click", () => {
       const muted = this.onToggleMute?.() ?? false;
-      this.muteBtn.innerHTML = muted ? ICO.volOff : ICO.volOn;
+      this.muteBtn.innerHTML = muted ? `${ICO.volOff}<span>Sound: Muted</span>` : `${ICO.volOn}<span>Sound: On</span>`;
     });
     q("#btn-rewind").addEventListener("click", () => this.onRewind?.());
-    q("#btn-csv").addEventListener("click", () => this.onExportCsv?.());
-    q("#btn-debrief").addEventListener("click", () => this.onFinishEarly?.());
+    q("#btn-csv").addEventListener("click", () => { closeMenu(); this.onExportCsv?.(); });
+    q("#btn-debrief").addEventListener("click", () => { closeMenu(); this.onFinishEarly?.(); });
+    this.debriefPillBtn.addEventListener("click", () => this.onFinishEarly?.());
     this.playBtn.addEventListener("click", () => this.onTogglePlay?.());
     this.speedBtn.addEventListener("click", () => this.onCycleSpeed?.());
     this.skipBtn.addEventListener("click", () => this.onSkipNext?.());
@@ -378,6 +378,8 @@ ORDER BY total_s DESC LIMIT 6</textarea>
     if (!visible) {
       this.debriefEl.classList.remove("open");
       this.dayModalEl.classList.remove("open");
+      this.settingsMenu.classList.remove("open");
+      this.gearBtn.classList.remove("open");
       this.debriefShownForOver = false;
       this.lastDayHandoffShown = 0;
       this.selectedPersonId = null;
@@ -419,7 +421,7 @@ ORDER BY total_s DESC LIMIT 6</textarea>
   render(state: GameState, ward: Ward): void {
     const { mission } = state;
 
-    this.caseTitleEl.textContent = mission.title.split("·")[0].trim();
+    this.caseTitleEl.textContent = mission.title;
     this.playBtn.innerHTML = state.paused
       ? `${ICO.play}<span>Play</span>`
       : `${ICO.pause}<span>Pause</span>`;
@@ -451,16 +453,7 @@ ORDER BY total_s DESC LIMIT 6</textarea>
     this.scrubMinEl.textContent = fmtShort(mission.minViewT);
     this.scrubMaxEl.textContent = state.replayMode ? fmtShort(mission.endT) : "LIVE";
 
-    const outcomes = computeTimelineOutcomes(ward, state.outbreak, state.quarantined);
-    const knownPos = new Set<number>([
-      ...state.detected.keys(),
-      ...[...state.swabbed.values()].filter(r => r.status !== "clean").map(r => r.personId),
-    ]);
-    const shownAverted = state.replayMode ? outcomes.avertedEdges.length : state.poppedAverted.size;
-
-    this.metricInfEl.textContent  = String(knownPos.size);
-    this.metricAvEl.textContent   = String(shownAverted);
-    this.metricQuarEl.textContent = String(state.quarantined.size);
+    this.debriefPillBtn.style.display = state.over ? "inline-flex" : "none";
 
     this.toastsEl.innerHTML = state.alerts.slice(0, 3).map(a =>
       `<div class="toast ${a.kind}">${escapeHtml(a.message)}</div>`
