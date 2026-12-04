@@ -1,16 +1,38 @@
 # Outbreak Replay
 
-Outbreak Replay is a ward exposure investigator for hospital infection-prevention teams: given a positive case, it returns who was exposed (with time and duration), the likely source, and the time-ordered transmission chain, all from contact data stored in a single Relate graph file (`data/ward.rl`). It uses the SocioPatterns Lyon hospital ward dataset (face-to-face contacts among ~75 patients and staff, logged in 20-second intervals) and adds time-respecting path queries and a policy comparison that flat badge-system reports cannot provide.
+**Outbreak Replay** is a playable 3D isometric hospital outbreak containment game and ward exposure investigator backed by **Neo4j Relate** (`data/ward.rl` + `@relate/relate-wasm`).
 
-## Folder layout
+## Architecture & Folder Layout
 
-- `spikes/` — throwaway validation scripts, one subdirectory per spike (e.g. `spikes/01-file-in-browser/`); results go in `spikes/RESULTS.md`
-- `data/` — raw source files and the built `ward.relate` graph file
-- `docs/` — planning documents (plan.md, etc.)
+- `src/` — TypeScript + Three.js + `@relate/relate-wasm` web application:
+  - `src/game.ts` — Pure Live Shift Commander state machine, symmetric interval-based timeline pruning (`computeTimelineOutcomes` with `quarantineLog`), deterministic SIR custom sandbox, CSV & portable `.cypher` write-back exporters.
+  - `src/db.worker.ts` & `src/db.ts` — `@relate/relate-wasm` Web Worker running live Cypher queries (latency-respecting 2-hop backward/forward traces, swabs, PolicyRun shootout) and in-memory `(:Investigation)` write-backs.
+  - `src/scene/` — Isometric 3D hospital ward diorama (`index.ts`, `figures.ts`, `overlays.ts`, `layout.ts`).
+  - `src/ui.ts` — Floating hardware-style HUD, top-right NPC inspector, Debrief & Evidence Lab modals, Interactive Cypher Explorer.
+  - `src/tutorial.ts` & `src/megaWard.ts` — Synthetic 7-person Training Ward tutorial and 32-person, 3-source Metro General Surge campaign.
+  - `src/game.test.ts` — Vitest test suite against the real Lyon dataset (`public/ward.json`) and synthetic campaigns.
+- `python/` — Offline graph build & benchmark scripts (pinned to `relate-db==1.5.0` in `requirements.txt`):
+  - `python/simulate.py` — Seeds curated outbreaks (`ob-1`–`ob-5`) into `data/ward.rl`.
+  - `python/benchmark.py` — Runs the 50-outbreak equal-rules Policy Shootout (10 min lag, 4 beds, 8 swabs) and stores `(:PolicyRun)` nodes in `data/ward.rl`.
+  - `python/export_json.py` — Exports `data/ward.rl` to `public/ward.json` for browser loading.
+- `queries/` — Named `.cypher` files verified against `data/ward.rl` in CI (`make verify-queries`).
+- `data/` — Raw SocioPatterns Lyon hospital contact data and built `data/ward.rl` (`relate-db==1.5.0`).
+- `spikes/` — Historical feasibility validation scripts from initial prototyping.
 
-## Working rules
+## Common Commands
 
-1. **We are in spike phase.** No app code yet. The goal right now is to validate the blocking assumptions (Relate file loading in the browser, query speed at size, data licensing) before building anything.
-2. **Spike code goes in `spikes/`.** Each spike gets its own subdirectory. Keep scripts short and focused; they are throwaway.
-3. **Record every result in `spikes/RESULTS.md`.** Note what passed, what failed, timings, and any fallback decisions made.
-4. **Always load the `relate` skill and read its docs before guessing any Relate API.** Relate is days old (launched Nov 11, 2026); do not assume Neo4j Cypher compatibility or CLI flags — verify them from the skill or the upstream docs first.
+```bash
+npm install && npm run dev    # Start local Vite dev server
+make test                     # npx tsc --noEmit && npx vitest run && npm run build
+pip install -r requirements.txt
+make rebuild                  # Rebuild outbreaks, 50-run equal-rules benchmark, and public/ward.json
+make verify-queries           # Verify all named queries in queries/ against data/ward.rl
+```
+
+## Key Invariants
+
+1. **Equal-rules benchmark:** `python/benchmark.py` must compare `direct` and `graph` under identical lag, quarantine cap, swab cap, and pruning rules, persisting `swabs` and `origin_found` on every `(:PolicyRun)`.
+2. **Latency-respecting 2-hop tracing:** The latent incubation period is `LATENT_S = 36_000` (10 h). Hop-2 backward traces must enforce `c.start <= hop1_t - 36000` and Hop-2 forward traces must enforce `c.end >= hop1_t + 36000`.
+3. **Symmetric, history-preserving quarantine:** Isolating either `edge.from` OR `edge.to` at `edge.t` blocks transmission, and releasing a person closes their `quarantineLog` interval at `liveT` without rewriting earlier averted transmissions.
+4. **No ground-truth leaks:** Trace tools must operate strictly on observable contacts and known positives—never branching on `outbreak.origin`.
+5. **Pinned Relate version:** Always build and query `data/ward.rl` with `relate-db==1.5.0` (`requirements.txt`).

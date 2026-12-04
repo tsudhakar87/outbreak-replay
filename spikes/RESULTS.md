@@ -248,3 +248,28 @@ WASM is ~6× slower than native Python (110 ms), but well inside the 1-second ta
 - WASM binary is 7 MB; `ward.json` export is 1.1 MB. Total page weight is acceptable for GitHub Pages.
 
 **Spike 1 status: PASS (Route 2). Go decision: GO.**
+
+---
+
+## Build Step 2 — Simulator (`python/simulate.py`) — 2026-11-21
+
+Writes `Outbreak` nodes and `INFECTED` edges into `data/ward.rl`.
+
+```
+Outbreaks written: 5
+  ob-1: NUR 1114, t0=86400s,  beta=0.20, seed=1  → 12 infected  (star)
+  ob-2: MED 1168, t0=172800s, beta=0.20, seed=0  → 15 infected  (chain: 1144, 1130)
+  ob-3: PAT 1320, t0=140000s, beta=0.30, seed=0  → 16 infected  (chain: 1109)
+  ob-4: ADM 1209, t0=140000s, beta=0.20, seed=3  → 16 infected  (chain: 1098, 1391)
+  ob-5: NUR 1109, t0=172800s, beta=0.20, seed=2  → 11 infected  (star)
+INFECTED edges: 70
+```
+
+**Notes:**
+- Latent period: 10 h (36,000 s) before contagious.
+- ob-2, ob-3, ob-4 have secondary infections (depth > 1) — these are the best deduction missions.
+- ob-1 and ob-5 are star-shaped (all from origin); playable but easier.
+- Seeds verified deterministic; run `python python/simulate.py --clear` to regenerate.
+- `python/export_json.py` exports the full payload (people + contacts + outbreaks + infected) to `public/ward.json` (1,154 KB) for the browser.
+
+**Step 2 status: PASS.**
