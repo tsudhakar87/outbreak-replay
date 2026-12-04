@@ -250,7 +250,7 @@ export class GameHUD {
             <div class="card-footer"><span class="card-key">2</span><span class="card-count" id="cnt-quar">3</span></div>
           </button>
           <button class="action-card card-trace" id="card-trace" title="Run Neo4j Relate 2-Hop Backward & Forward Trace [3]">
-            <div class="card-title">Relate Graph Trace</div>
+            <div class="card-title">Graph Trace</div>
             <div class="card-art">${SVG_TRACE}</div>
             <div class="card-footer"><span class="card-key">3</span><span class="card-count" id="cnt-trace">5</span></div>
           </button>
@@ -631,7 +631,7 @@ ORDER BY total_s DESC LIMIT 6</textarea>
             <span class="dossier-kicker">${escapeHtml(state.mission.title)} · Morning Shift</span>
             <div class="dossier-title">Day ${dh.day} Shift Handoff</div>
           </div>
-          <span class="rank-badge" style="background:var(--cyan);color:#092129">00:00</span>
+          <span class="rank-badge rank-shift">00:00</span>
         </div>
         <div class="dossier-body">
           <div class="handoff-stats">
@@ -689,27 +689,27 @@ ORDER BY total_s DESC LIMIT 6</textarea>
     const qT    = state.quarantined.get(id);
 
     let statusText = "Unscreened";
-    let statusCol = "#93a7c4";
+    let statusCls = "st-unscreened";
     let hintText = "Status unknown — check recent contacts, trace, or run a rapid swab.";
     if (qT !== undefined) {
       statusText = "Isolated";
-      statusCol = "#f5c451";
+      statusCls = "st-isolated";
       hintText = "Isolated in quarantine room — cannot transmit. Release to free bed.";
     } else if (isDet || swab?.status === "contagious") {
       statusText = "Contagious";
-      statusCol = "#f25f5c";
+      statusCls = "st-contagious";
       hintText = "Actively contagious — isolate immediately or trace recent contacts.";
     } else if (swab?.status === "incubating") {
       statusText = "Incubating";
-      statusCol = "#e69b38";
+      statusCls = "st-incubating";
       hintText = "Infected & incubating — will turn contagious soon. Isolate early.";
     } else if (swab?.status === "clean") {
       statusText = "Clean";
-      statusCol = "#46cf8e";
+      statusCls = "st-clean";
       hintText = "Confirmed negative on swab — safe to leave on duty.";
     } else if (isFever) {
       statusText = "Fever?";
-      statusCol = "#e69b38";
+      statusCls = "st-fever";
       hintText = "Reported chills/fever — swab first to rule out a false alarm before isolating!";
     }
 
@@ -742,7 +742,7 @@ ORDER BY total_s DESC LIMIT 6</textarea>
       <div class="pcard-head">
         <span class="pcard-name">${ROLE_LABEL[person.role]} #${id}</span>
         <div class="pcard-head-right">
-          <span class="pcard-status" style="color:${statusCol}">${statusText}</span>
+          <span class="pcard-status ${statusCls}">${statusText}</span>
           <button class="pcard-close" id="pcard-close-btn" title="Close Inspector">${ICO.close}</button>
         </div>
       </div>
@@ -895,20 +895,25 @@ export function renderMissionSelect(
   container.innerHTML = `
     <div class="ms-panel">
       <div class="ms-header">
-        <div class="ms-title">OUTBREAK <span>REPLAY</span></div>
+        <h1 class="ms-title">OUTBREAK <span>REPLAY</span></h1>
         <div class="ms-sub">
           Trace time-ordered contact chains, swab suspects, and quarantine super-spreaders — powered in-browser by <strong>@relate/relate-wasm</strong>.
         </div>
       </div>
 
+      <div class="ms-section-label">
+        <span>Training &amp; Surge Scenarios</span>
+        <span class="ms-section-tag">Synthetic</span>
+      </div>
+
       <button class="tut-cta-btn" id="ms-tut-btn">
         <div class="mb-left">
           <div class="mb-title">
-            <span>Training Ward · Interactive Tutorial</span>
-            <span class="tut-start-pill">Synthetic</span>
+            <span>Training Ward</span>
+            <span class="tut-start-pill">Interactive Guide</span>
           </div>
         </div>
-        <div class="mb-meta" style="color:var(--mint)">
+        <div class="mb-meta" style="color:var(--mint-ink)">
           4 steps<br/>7 people
         </div>
       </button>
@@ -916,14 +921,19 @@ export function renderMissionSelect(
       <button class="mission-btn mission-btn-mega" id="ms-mega-btn">
         <div class="mb-left">
           <div class="mb-title">
-            <span>Metro General · 3-Source Surge</span>
-            <span class="diff-pill diff-Hard">Synthetic · 3 Sources</span>
+            <span>Metro General</span>
+            <span class="diff-pill diff-Hard">3-Source Surge</span>
           </div>
         </div>
-        <div class="mb-meta" style="color:var(--gold)">
+        <div class="mb-meta" style="color:var(--gold-ink)">
           3 waves<br/>32 people
         </div>
       </button>
+
+      <div class="ms-section-label">
+        <span>Lyon Geriatric Ward · 75 People</span>
+        <span class="ms-section-tag">Real Data</span>
+      </div>
 
       <div class="ms-grid" id="ms-grid"></div>
 
@@ -952,7 +962,7 @@ export function renderMissionSelect(
       <div class="mb-left">
         <div class="mb-title">
           <span>${m.title}</span>
-          <span class="diff-pill diff-${m.difficulty}">Real Data · ${m.difficulty}</span>
+          <span class="diff-pill diff-${m.difficulty}">${m.difficulty}</span>
         </div>
       </div>
       <div class="mb-meta">

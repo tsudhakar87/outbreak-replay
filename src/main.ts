@@ -8,6 +8,7 @@
  *   - 50-Run Evidence Lab shootout modal & Custom Patient Zero Sandbox mode
  *   - Clinical "Test & Isolate" CSV export & procedural Web Audio SFX
  */
+import "./design-system.css";
 import { DB } from "./db.js";
 import { buildWard, registerCustomOutbreakInWard } from "./ward.js";
 import { WardScene } from "./scene/index.js";
