@@ -22,8 +22,9 @@ import type {
   TimelineOutcomes,
   TraceRibbon,
   Ward,
+  WardHealth,
 } from "./types.js";
-import { ROLE_LABEL, fmtShort, fmtTime } from "./fmt.js";
+import { ROLE_LABEL, fmtShort, fmtTime, personLabel } from "./fmt.js";
 import { TUTORIAL_OUTBREAK_ID, TUT_FIRST_PAT } from "./tutorial.js";
 import { MEGA_OUTBREAK_ID } from "./megaWard.js";
 
@@ -705,16 +706,16 @@ export function advanceClock(
     const p = ward.byId.get(first.id)!;
     const hint = first.isFirst
       ? (mission.id === "ob-3"
-        ? `Select Relate Graph Trace and click ${ROLE_LABEL[p.role]} #${p.id} to find who they exposed.`
-        : `Select Relate Graph Trace and click ${ROLE_LABEL[p.role]} #${p.id} to trace 2-hop chains backward.`)
-      : `New wave! ${ROLE_LABEL[p.role]} #${p.id} just tested POSITIVE. Trace & isolate the carrier.`;
+        ? `Select Relate Graph Trace and click ${personLabel(p)} to find who they exposed.`
+        : `Select Relate Graph Trace and click ${personLabel(p)} to trace 2-hop chains backward.`)
+      : `New wave! ${personLabel(p)} just tested POSITIVE. Trace & isolate the carrier.`;
     banner = { text: hint, tone: "alert" };
     alerts = pushAlert(alerts, {
       id: `pos-${first.id}-${first.t}`,
       t: first.t,
       personId: first.id,
       kind: "positive",
-      message: `${ROLE_LABEL[p.role]} #${p.id} tested POSITIVE (${fmtShort(first.t)})`,
+      message: `${personLabel(p)} tested POSITIVE (${fmtShort(first.t)})`,
     });
   } else if (pendingFevers.length > 0) {
     const sc = pendingFevers[0];
@@ -724,7 +725,7 @@ export function advanceClock(
     paused = true;
     const p = ward.byId.get(sc.id)!;
     banner = {
-      text: `Suspected Fever: ${ROLE_LABEL[p.role]} #${p.id} reported chills — Swab [1] before isolating (could be a false alarm)!`,
+      text: `Suspected Fever: ${personLabel(p)} reported chills — Swab [1] before isolating (could be a false alarm)!`,
       tone: "alert",
     };
     alerts = pushAlert(alerts, {
@@ -732,7 +733,7 @@ export function advanceClock(
       t: sc.t,
       personId: sc.id,
       kind: "contained",
-      message: `Suspected Fever: ${ROLE_LABEL[p.role]} #${p.id} — swab to confirm`,
+      message: `Suspected Fever: ${personLabel(p)} — swab to confirm`,
     });
   }
 
@@ -792,7 +793,7 @@ export function applySwab(
       ...state,
       activeTool: null,
       banner: {
-        text: `${ROLE_LABEL[p.role]} #${p.id} is already confirmed POSITIVE — no swab used! Run Relate Trace [3] instead.`,
+        text: `${personLabel(p)} is already confirmed POSITIVE — no swab used! Run Relate Trace [3] instead.`,
         tone: "info",
       },
     };
@@ -816,11 +817,11 @@ export function applySwab(
   const msg =
     status === "clean"
       ? (wasFeverScare
-        ? `False alarm! ${ROLE_LABEL[p.role]} #${p.id} swabbed CLEAN — good call checking before isolating!`
-        : `Swab ${ROLE_LABEL[p.role]} #${p.id}: CLEAN at ${fmtShort(state.liveT)}.`)
+        ? `False alarm! ${personLabel(p)} swabbed CLEAN — good call checking before isolating!`
+        : `Swab ${personLabel(p)}: CLEAN at ${fmtShort(state.liveT)}.`)
       : status === "incubating"
-        ? `Swab ${ROLE_LABEL[p.role]} #${p.id}: INCUBATING! Isolate before they turn contagious!`
-        : `Swab ${ROLE_LABEL[p.role]} #${p.id}: CONTAGIOUS right now! Quarantine immediately!`;
+        ? `Swab ${personLabel(p)}: INCUBATING! Isolate before they turn contagious!`
+        : `Swab ${personLabel(p)}: CONTAGIOUS right now! Quarantine immediately!`;
 
   return {
     ...state,
@@ -840,13 +841,58 @@ export function applySwab(
   };
 }
 
-/** Apply multi-hop Relate Graph Trace ribbons (Hop 1 solid + Hop 2–3 indirect chains). */
+/** Compute live clinical ward health: active cases, healthy-staff isolation penalty, and crisis status. */
+export function computeWardHealth(state: GameState, ward: Ward): WardHealth {
+  const outcomes = computeTimelineOutcomes(ward, state.outbreak, state.quarantined, state.quarantineLog);
+  const confirmedPos = new Set<number>(state.detected.keys());
+  for (const [id, rec] of state.swabbed) {
+    if (rec.status !== "clean") confirmedPos.add(id);
+  }
+  const activeCases = confirmedPos.size;
+
+  let cleanStaffIsolated = 0;
+  for (const qId of state.quarantined.keys()) {
+    const person = ward.byId.get(qId);
+    if (!person || person.role === "PAT") continue;
+    const isInfected = outcomes.infectedAt.has(qId) || state.detected.has(qId);
+    if (!isInfected) cleanStaffIsolated++;
+  }
+
+  const staffingPct = Math.max(0, 100 - cleanStaffIsolated * 15);
+  const infectedPct = Math.round((activeCases / Math.max(1, ward.people.length)) * 100);
+
+  let status: WardHealth["status"] = "stable";
+  if (state.collapsedReason || staffingPct <= 40) status = "collapsed";
+  else if (staffingPct <= 55 || infectedPct >= 25) status = "critical";
+  else if (staffingPct <= 85 || infectedPct >= 12) status = "strained";
+
+  return { activeCases, cleanStaffIsolated, staffingPct, infectedPct, status };
+}
+
+/** Toggle active 3D trace overlay between Relate 2-Hop Temporal Graph and Flat 1-Hop Badge List. */
+export function toggleTraceViewMode(state: GameState, mode?: "graph" | "flat"): GameState {
+  if (!state.traceOverlay) return state;
+  const nextMode = mode ?? (state.traceOverlay.viewMode === "flat" ? "graph" : "flat");
+  const tr = state.traceOverlay;
+  const bannerText =
+    nextMode === "flat"
+      ? "Flat 1-Hop Badge List view: sorted by recency only — ignores 10 h incubation & misses 2-hop chains."
+      : "Relate 2-Hop Temporal Graph view: latency-aware chains ranked by multi-case overlap & exposure duration.";
+  return {
+    ...state,
+    traceOverlay: { ...tr, viewMode: nextMode },
+    banner: { text: bannerText, tone: nextMode === "flat" ? "alert" : "info" },
+  };
+}
+
+/** Apply multi-hop Relate Graph Trace ribbons (plus optional Flat 1-Hop comparison ribbons). */
 export function applyTraceRibbons(
   state: GameState,
   ward: Ward,
   anchorId: number,
   ribbons: TraceRibbon[],
   cypherEntry: CypherLogEntry,
+  flatRibbons?: TraceRibbon[],
 ): GameState {
   if (state.over || state.budget.traces <= 0) return state;
 
@@ -860,9 +906,13 @@ export function applyTraceRibbons(
   if (topBack) {
     const p = ward.byId.get(topBack.fromId)!;
     const hopNote = hop2Count > 0 ? ` (+${hop2Count} Hop-2 chain link${hop2Count > 1 ? "s" : ""})` : "";
-    msg = `Likely source: ${ROLE_LABEL[p.role]} #${topBack.fromId} (${topBack.casesReached} case${topBack.casesReached > 1 ? "s" : ""} reached)${hopNote}. Swab to verify!`;
+    if (topBack.casesReached >= 2) {
+      msg = `Multi-case hub: ${personLabel(p)} connects ${topBack.casesReached} positive cases${hopNote}. Swab [1] to confirm!`;
+    } else {
+      msg = `Top exposure suspect: ${personLabel(p)}${hopNote} — inspect contact timing & Swab [1] to verify!`;
+    }
   } else {
-    msg = `Exposed contacts traced from ${ROLE_LABEL[anchor.role]} #${anchorId} (${ribbons.length} link${ribbons.length === 1 ? "" : "s"}). Swab top contacts!`;
+    msg = `Exposed contacts traced from ${personLabel(anchor)} (${ribbons.length} link${ribbons.length === 1 ? "" : "s"}). Swab top contacts!`;
   }
 
   return {
@@ -873,8 +923,11 @@ export function applyTraceRibbons(
       anchorId,
       atT: state.liveT,
       ribbons,
+      flatRibbons: flatRibbons ?? [],
+      viewMode: "graph",
       topSourceId: topBack?.fromId ?? null,
       topSourceCases: topBack?.casesReached ?? 0,
+      flatTopDecoyId: flatRibbons?.[0]?.fromId ?? null,
     },
     banner: { text: msg, tone: "info" },
     lastCypher: cypherEntry,
@@ -902,14 +955,37 @@ export function applyQuarantine(
   }
 
   const p = ward.byId.get(personId)!;
-  const isCleanSwab = state.swabbed.get(personId)?.status === "clean";
   const isTut = state.outbreak.id === TUTORIAL_OUTBREAK_ID;
-  const suffix = isCleanSwab
-    ? " (Swabbed CLEAN — click Release anytime to free this bed.)"
-    : isTut
-      ? " Click Play (or Next) to watch AVERTED shields pop!"
-      : " Resuming live shift…";
-  const msg = `${ROLE_LABEL[p.role]} #${p.id} isolated at ${fmtShort(state.liveT)}.${suffix}`;
+  const draftState: GameState = {
+    ...state,
+    budget: { ...state.budget, quarantines: state.budget.quarantines - 1 },
+    quarantined,
+    quarantineLog,
+    feverAlerts,
+    activeTool: null,
+  };
+  const health = computeWardHealth(draftState, ward);
+  const isCleanSwab = state.swabbed.get(personId)?.status === "clean";
+  const outcomes = computeTimelineOutcomes(ward, state.outbreak, quarantined, quarantineLog);
+  const isolatedHealthyStaff = p.role !== "PAT" && !outcomes.infectedAt.has(personId) && !state.detected.has(personId);
+
+  let collapsedReason: string | null = null;
+  let over = false;
+  if (!isTut && health.staffingPct <= 40) {
+    collapsedReason = `Ward Shutdown: Staffing fell to ${health.staffingPct}% after isolating ${health.cleanStaffIsolated} healthy staff!`;
+    over = true;
+  }
+
+  const suffix = collapsedReason
+    ? ` ${collapsedReason}`
+    : isolatedHealthyStaff
+      ? ` Ward Staffing dropped to ${health.staffingPct}% — Swab first or click Release to recover!`
+      : isCleanSwab
+        ? " (Swabbed CLEAN — click Release anytime to free this bed.)"
+        : isTut
+          ? " Click Play (or Next) to watch AVERTED shields pop!"
+          : " Resuming live shift…";
+  const msg = `${personLabel(p)} isolated at ${fmtShort(state.liveT)}.${suffix}`;
 
   const clearTrace =
     state.traceOverlay &&
@@ -917,20 +993,18 @@ export function applyQuarantine(
       state.traceOverlay.ribbons.some(r => r.fromId === personId || r.toId === personId));
 
   return {
-    ...state,
-    budget: { ...state.budget, quarantines: state.budget.quarantines - 1 },
-    quarantined,
-    quarantineLog,
-    feverAlerts,
-    activeTool: null,
+    ...draftState,
+    over,
+    collapsedReason,
+    paused: over ? true : state.paused,
     traceOverlay: clearTrace ? null : state.traceOverlay,
-    banner: { text: msg, tone: isCleanSwab ? "info" : "success" },
+    banner: { text: msg, tone: collapsedReason || isolatedHealthyStaff ? "alert" : isCleanSwab ? "info" : "success" },
     alerts: pushAlert(state.alerts, {
       id: `q-${personId}-${state.liveT}`,
       t: state.liveT,
       personId,
-      kind: "contained",
-      message: `Quarantined ${ROLE_LABEL[p.role]} #${p.id} (${fmtShort(state.liveT)})`,
+      kind: collapsedReason ? "positive" : "contained",
+      message: `Quarantined ${personLabel(p)} (${fmtShort(state.liveT)})`,
     }),
   };
 }

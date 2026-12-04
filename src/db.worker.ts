@@ -200,12 +200,55 @@ const QUERIES = {
          sum(c.duration_s) AS contact_s
     RETURN src.id                  AS person_id,
            src.role                AS role,
-           via_id                  AS via_id,
+           max(via_id)             AS via_id,
            count(DISTINCT case_id) AS cases_reached,
            max(latest_contact)     AS latest_contact,
            sum(contact_s)          AS total_contact_s
-    ORDER BY cases_reached DESC, latest_contact DESC, total_contact_s DESC
+    ORDER BY cases_reached DESC, total_contact_s DESC, latest_contact DESC
     LIMIT 6`,
+
+  twoHopTemporalChain: `
+    UNWIND $cases AS k
+    MATCH (mid:Person)-[c2:CONTACT]-(caseNode:Person {id: k.id})
+    WHERE c2.start <= k.t - $minLag
+      AND c2.end >= $windowStart
+      AND NOT mid.id IN $excluded
+    WITH mid, k.id AS case_id,
+         max(c2.start) AS hop1_t,
+         sum(c2.duration_s) AS hop1_dur
+    ORDER BY hop1_dur DESC
+    LIMIT 10
+    MATCH (src:Person)-[c1:CONTACT]-(mid)
+    WHERE c1.start <= hop1_t - 36000
+      AND c1.end >= $windowStart - 86400
+      AND NOT src.id IN $excluded
+      AND src.id <> case_id
+    WITH src, mid, case_id, hop1_t, hop1_dur,
+         max(c1.start) AS hop2_t,
+         sum(c1.duration_s) AS hop2_dur
+    RETURN src.id                  AS person_id,
+           src.role                AS role,
+           max(mid.id)             AS via_id,
+           max(mid.role)           AS via_role,
+           count(DISTINCT case_id) AS cases_reached,
+           max(hop2_t)             AS hop2_t,
+           max(hop1_t)             AS hop1_t,
+           sum(hop2_dur)           AS total_contact_s,
+           sum(hop1_dur)           AS via_contact_s
+    ORDER BY cases_reached DESC, total_contact_s DESC
+    LIMIT 6`,
+
+  flatBadgeList: `
+    MATCH (src:Person)-[c:CONTACT]-(caseNode:Person {id: $personId})
+    WHERE c.start <= $until
+      AND c.end >= $windowStart
+      AND NOT src.id IN $excluded
+    RETURN src.id            AS person_id,
+           src.role          AS role,
+           max(c.start)      AS latest_contact,
+           sum(c.duration_s) AS total_contact_s
+    ORDER BY latest_contact DESC, total_contact_s DESC
+    LIMIT 5`,
 
   forwardExposure: `
     MATCH (src:Person {id: $personId})-[c:CONTACT]-(exposed:Person)
@@ -355,6 +398,22 @@ self.addEventListener("message", (e) => {
           excluded: number[];
         };
         result = cypher(QUERIES.backwardTraceStep, { frontier, windowStart, excluded });
+      } else if (cmd === "two-hop-temporal-chain") {
+        const { cases, minLag, windowStart, excluded } = payload as {
+          cases: { id: number; t: number }[];
+          minLag: number;
+          windowStart: number;
+          excluded: number[];
+        };
+        result = cypher(QUERIES.twoHopTemporalChain, { cases, minLag, windowStart, excluded });
+      } else if (cmd === "flat-badge-list") {
+        const { personId, until, windowStart, excluded } = payload as {
+          personId: number;
+          until: number;
+          windowStart: number;
+          excluded: number[];
+        };
+        result = cypher(QUERIES.flatBadgeList, { personId, until, windowStart, excluded });
       } else if (cmd === "forward-exposure") {
         const { personId, since, until, excluded } = payload as {
           personId: number;

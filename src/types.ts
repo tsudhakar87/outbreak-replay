@@ -108,8 +108,31 @@ export interface TraceOverlay {
   anchorId: number;
   atT: number;
   ribbons: TraceRibbon[];
+  /** Naive flat 1-hop badge-list ribbons for live 3D "Relate Graph vs Flat List" comparison */
+  flatRibbons?: TraceRibbon[];
+  /** Active visualization mode in 3D */
+  viewMode?: "graph" | "flat";
   topSourceId: number | null;
   topSourceCases: number;
+  /** Top decoy flagged by naive flat badge list (for side-by-side contrast) */
+  flatTopDecoyId?: number | null;
+}
+
+export interface WardHealth {
+  activeCases: number;
+  cleanStaffIsolated: number;
+  staffingPct: number;
+  infectedPct: number;
+  status: "stable" | "strained" | "critical" | "collapsed";
+}
+
+export interface AgentStep {
+  id: number;
+  atT: number;
+  tool: string;
+  elapsedMs: number;
+  summary: string;
+  tone: "info" | "alert" | "success";
 }
 
 export interface MissionMeta {
@@ -185,7 +208,7 @@ export interface GameState {
   /** CCTV playback cursor (<= liveT) — freely scrubbable into the past */
   viewT: number;
   paused: boolean;
-  /** Simulated seconds per real second (120 = 1x, 480 = 4x default) */
+  /** Simulated seconds per real second (45 = 0.5x, 90 = 1x, 180 = 2x default, 360 = 4x) */
   speed: number;
   activeTool: ToolId;
   budget: { swabs: number; quarantines: number; traces: number };
@@ -211,8 +234,10 @@ export interface GameState {
   alerts: AlertEvent[];
   /** Banner message shown until dismissed or next action */
   banner: { text: string; tone: "alert" | "info" | "success" } | null;
-  /** Whether the mission has ended (Day 4 end or full containment) */
+  /** Whether the mission has ended (Day 4 end, full containment, or Ward Shutdown) */
   over: boolean;
+  /** Non-null if the ward suffered a staffing or outbreak collapse */
+  collapsedReason?: string | null;
   /** True when viewing the post-mission full replay */
   replayMode: boolean;
   /** Last executed Relate Cypher query for the collapsible explorer drawer */
@@ -234,6 +259,25 @@ export interface BackwardTraceRow {
   total_contact_s: number;
 }
 
+export interface TwoHopChainRow {
+  person_id: number;
+  role: string;
+  via_id: number;
+  via_role: string;
+  cases_reached: number;
+  hop2_t: number;
+  hop1_t: number;
+  total_contact_s: number;
+  via_contact_s: number;
+}
+
+export interface FlatBadgeRow {
+  person_id: number;
+  role: string;
+  latest_contact: number;
+  total_contact_s: number;
+}
+
 export interface ForwardExposureRow {
   person_id: number;
   role: string;
@@ -249,6 +293,8 @@ export type WorkerCmd =
   | { cmd: "scan";      payload: { personId: number; outbreakId: string } }
   | { cmd: "backward-trace"; payload: { cases: { id: number; t: number }[]; windowStart: number; excluded: number[] } }
   | { cmd: "backward-trace-step"; payload: { frontier: { id: number; t: number; case_id: number }[]; windowStart: number; excluded: number[] } }
+  | { cmd: "two-hop-temporal-chain"; payload: { cases: { id: number; t: number }[]; minLag: number; windowStart: number; excluded: number[] } }
+  | { cmd: "flat-badge-list"; payload: { personId: number; until: number; windowStart: number; excluded: number[] } }
   | { cmd: "forward-exposure"; payload: { personId: number; since: number; until: number; excluded: number[] } }
   | { cmd: "forward-exposure-step"; payload: { frontier: { id: number; t: number }[]; until: number; excluded: number[] } }
   | { cmd: "start-investigation"; payload: { invId: string; outbreakId: string; t: number } }

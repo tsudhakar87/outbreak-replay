@@ -45,8 +45,12 @@ import {
   setViewTime,
   simulateCustomOutbreak,
   SPEEDS,
+  toggleTraceViewMode,
 } from "./game.js";
+import { decideNextAgentAction } from "./agent.js";
+import { personLabel } from "./fmt.js";
 import type {
+  AgentStep,
   CypherLogEntry,
   GameState,
   MissionMeta,
@@ -78,6 +82,7 @@ interface AppCtx {
   catalogue: MissionMeta[];
   state: GameState | null;
   sandbox: { active: boolean; dayIdx: number; beta: number; csvLabel: string | null; csvError: string | null };
+  agent: { active: boolean; timerId: number | null; steps: AgentStep[]; busy: boolean };
   bootTiming: { timeTo3dMs: number; wardFetchMs: number; wardFromCache: boolean };
   lastTickMs: number;
   busy: boolean;
@@ -87,6 +92,76 @@ const SANDBOX_DAY_T = [43_200, 129_600, 216_000];
 const SANDBOX_PREVIEW_T = [54_000, 148_000, 232_000];
 
 let app: AppCtx | null = null;
+
+function stopAgent(clearLog = false) {
+  if (!app) return;
+  if (app.agent.timerId !== null) {
+    window.clearInterval(app.agent.timerId);
+    app.agent.timerId = null;
+  }
+  app.agent.active = false;
+  app.agent.busy = false;
+  if (clearLog) app.agent.steps = [];
+  app.hud.setAgentState(false, app.agent.steps);
+}
+
+async function stepAgentOnce() {
+  if (!app || !app.agent.active || !app.state || app.busy || app.agent.busy) return;
+  if (app.state.over) {
+    stopAgent(false);
+    return;
+  }
+  app.agent.busy = true;
+  const invId = app.state.investigationId;
+  try {
+    const act = await decideNextAgentAction(app.state, app.ward, app.db);
+    if (!app || !app.agent.active || !app.state || app.state.investigationId !== invId) return;
+    if (act.step) {
+      app.agent.steps = [...app.agent.steps, act.step].slice(-20);
+      app.hud.setAgentState(true, app.agent.steps);
+    }
+    if (act.kind === "dismiss-handoff") {
+      commitState(dismissDayHandoff(app.state));
+    } else if (act.kind === "swab") {
+      await executeTool(act.personId, "swab");
+    } else if (act.kind === "quarantine") {
+      await executeTool(act.personId, "quarantine");
+    } else if (act.kind === "trace") {
+      await executeTool(act.personId, "trace");
+    } else if (act.kind === "skip-next") {
+      app.hud.onSkipNext?.();
+    } else if (act.kind === "finish") {
+      stopAgent(false);
+      app.hud.onFinishEarly?.();
+    } else {
+      stopAgent(false);
+    }
+  } catch (err) {
+    console.warn("[Relate Auto-Agent]", err);
+    stopAgent(false);
+  } finally {
+    if (app) app.agent.busy = false;
+  }
+}
+
+function toggleAgent() {
+  if (!app || !app.state) return;
+  if (app.agent.active) {
+    sfx.playCard();
+    stopAgent(false);
+    app.hud.pushFxToast("You're in command — Auto-Agent paused", "contained");
+    return;
+  }
+  if (app.state.over) return;
+  sfx.playCard();
+  app.agent.active = true;
+  app.hud.setAgentState(true, app.agent.steps);
+  app.hud.pushFxToast("Relate Auto-Investigator live — click Take Over anytime", "averted");
+  void stepAgentOnce();
+  app.agent.timerId = window.setInterval(() => {
+    void stepAgentOnce();
+  }, 1_300);
+}
 
 function bindSceneCallbacks(ctx: AppCtx) {
   ctx.scene.onPersonClick = (id: number) => {
@@ -101,6 +176,13 @@ function bindSceneCallbacks(ctx: AppCtx) {
     } else {
       sfx.playCard();
       ctx.hud.setSelectedPerson(id, ctx.state, ctx.ward);
+      // Hydrate Person Inspector contacts directly from live Relate WASM observe.cypher!
+      const invId = ctx.state.investigationId;
+      void ctx.db.observe(id).then(res => {
+        if (app && app.state && app.state.investigationId === invId) {
+          app.hud.setInspectorContacts(id, res.rows, app.state, app.ward);
+        }
+      }).catch(() => {});
     }
   };
   ctx.scene.onBackgroundClick = () => {
@@ -168,6 +250,7 @@ async function switchWardMode(mode: "real" | "tutorial" | "mega") {
 
 async function launchSharedReplay(hash: string): Promise<boolean> {
   if (!app) return false;
+  stopAgent(true);
   const parsed = decodeReplayHash(hash);
   if (!parsed) return false;
   const targetMode: "real" | "tutorial" | "mega" =
@@ -250,6 +333,7 @@ async function boot() {
     catalogue,
     state: null,
     sandbox: { active: false, dayIdx: 1, beta: 0.32, csvLabel: null, csvError: null },
+    agent: { active: false, timerId: null, steps: [], busy: false },
     bootTiming: { timeTo3dMs, wardFetchMs: Math.round(fetchMs), wardFromCache: fromCache },
     lastTickMs: performance.now(),
     busy: false,
@@ -273,6 +357,7 @@ let playedOpeningIntro = false;
 
 async function openMissionSelect(playIntro = false) {
   if (!app) return;
+  stopAgent(true);
   app.state = null;
   app.sandbox.active = false;
   document.getElementById("sandbox-bar")!.classList.remove("open");
@@ -453,6 +538,7 @@ async function openEvidenceLab() {
 
 async function startMission(outbreakId: string) {
   if (!app) return;
+  stopAgent(true);
   const ob = app.ward.outbreaks.find(o => o.id === outbreakId)!;
   const s = initialState(ob, app.ward);
   app.state = s;
@@ -500,8 +586,9 @@ function commitState(next: GameState, snapScene = false) {
       app.hud.pushFxToast("Released · Quarantine Bed Freed", "contained");
     }
     if (next.over && !prev.over) {
+      stopAgent(false);
       const bench = evaluateBenchmark(next, app.ward);
-      sfx.playVictory(bench.rank === "Gold");
+      sfx.playVictory(!next.collapsedReason && bench.rank === "Gold");
     }
   }
 }
@@ -548,7 +635,7 @@ async function executeTool(personId: number, tool: Exclude<ToolId, null>) {
       sfx.playQuarantine();
       commitState(next);
       const isCleanSwab = prev.swabbed.get(personId)?.status === "clean";
-      if (next.paused && next.outbreak.id !== TUTORIAL_OUTBREAK_ID && !isCleanSwab) {
+      if (next.paused && !next.over && next.outbreak.id !== TUTORIAL_OUTBREAK_ID && !isCleanSwab) {
         const invId = next.investigationId;
         const qAt = next.liveT;
         window.setTimeout(() => {
@@ -597,11 +684,13 @@ async function executeTool(personId: number, tool: Exclude<ToolId, null>) {
       };
       const next = applySwab(app.state, app.ward, personId, infectedAt, entry);
       const swabStatus = next.swabbed.get(personId)?.status ?? "clean";
+      const p = app.ward.byId.get(personId);
+      const lbl = p ? personLabel(p) : `#${personId}`;
       sfx.playSwab(swabStatus !== "clean");
       commitState(next);
-      if (swabStatus === "clean") app.hud.pushFxToast(`#${personId} Swab: Clean`, "averted");
-      else if (swabStatus === "incubating") app.hud.pushFxToast(`#${personId} Swab: Incubating`, "contained");
-      else app.hud.pushFxToast(`#${personId} Swab: Contagious!`, "positive");
+      if (swabStatus === "clean") app.hud.pushFxToast(`${lbl} Swab: Clean`, "averted");
+      else if (swabStatus === "incubating") app.hud.pushFxToast(`${lbl} Swab: Incubating`, "contained");
+      else app.hud.pushFxToast(`${lbl} Swab: Contagious!`, "positive");
       // Write back (:Investigation)-[:SWABBED]->(:Person)
       void app.db.recordSwab(next.investigationId, personId, next.liveT, swabStatus).catch(() => {});
     } else if (tool === "trace") {
@@ -613,26 +702,31 @@ async function executeTool(personId: number, tool: Exclude<ToolId, null>) {
         cases.push({ id: personId, t: s.liveT });
       }
       const cleanIds = [...s.swabbed.values()].filter(r => r.status === "clean").map(r => r.personId);
-      const HOP1_BACK_WINDOW_S = 172_800; // 48 h lookback for upstream source tracing
+      // Shift-aligned lookback: 12h on fast outbreaks, up to 48h on multi-day outbreaks
+      const HOP1_BACK_WINDOW_S = Math.min(172_800, Math.max(43_200, s.mission.detectDelay * 3));
+      // 5-min minimum lag: filters post-detection noise without ever clipping 15-min first alerts
+      const minLag = 300;
 
       const ribbons: TraceRibbon[] = [];
       let totalMs = 0;
       let primaryCypher = "";
       let primaryParams: unknown = {};
       let primaryRows: Record<string, unknown>[] = [];
-      let primaryLabel = "RELATE 2-HOP BACKWARD TRACE";
-      let primaryCli = "relate query --database data/ward.rl -f queries/backward_trace_step.cypher";
+      let primaryLabel = "RELATE 2-HOP TEMPORAL CHAIN";
+      let primaryCli = "relate query --database data/ward.rl -f queries/two_hop_temporal_chain.cypher";
 
-      // ── Hop 1 Backward Expansion (strictly observable — never peeks at outbreak.origin) ──
-      const hop1Frontier = cases.map(c => ({ id: c.id, t: c.t, case_id: c.id }));
+      // ── Run Hop-1, single-query 2-Hop Temporal Chain, and Flat 1-Hop Badge List in Relate WASM ──
+      const hop1Frontier = cases.map(c => ({ id: c.id, t: Math.max(0, c.t - minLag), case_id: c.id }));
       const earliestCaseT = Math.min(...cases.map(c => c.t));
       const windowStart1 = Math.max(0, earliestCaseT - HOP1_BACK_WINDOW_S);
       const excluded1 = [...new Set([...cases.map(c => c.id), ...cleanIds])];
-      const b1 = await app.db.backwardTraceStep(hop1Frontier, windowStart1, excluded1);
-      totalMs += b1.elapsed_ms;
-      primaryCypher = b1.cypher;
-      primaryParams = b1.params;
-      primaryRows = b1.rows as unknown as Record<string, unknown>[];
+
+      const [b1, twoHop, flat] = await Promise.all([
+        app.db.backwardTraceStep(hop1Frontier, windowStart1, excluded1),
+        app.db.twoHopTemporalChain(cases, minLag, windowStart1, excluded1),
+        app.db.flatBadgeList(personId, s.liveT, Math.max(0, s.liveT - 86_400), excluded1),
+      ]);
+      totalMs += b1.elapsed_ms + twoHop.elapsed_ms;
 
       const hop1Top = b1.rows.slice(0, 3);
       hop1Top.forEach((r, idx) => {
@@ -648,33 +742,46 @@ async function executeTool(personId: number, tool: Exclude<ToolId, null>) {
         });
       });
 
-      // ── Hop 2 Latency-Respecting Backward Expansion (src2 -> mid must be >= 10 h BEFORE mid -> case!) ──
-      const hop2Frontier = hop1Top
-        .slice(0, 2)
-        .map(r => ({
-          id: r.person_id,
-          t: r.latest_contact - LATENT_S,
-          case_id: r.via_id ?? personId,
-        }))
-        .filter(f => f.t > 0);
-      if (hop2Frontier.length > 0) {
-        const minHop2T = Math.min(...hop2Frontier.map(f => f.t));
-        const windowStart2 = Math.max(0, minHop2T - HOP1_BACK_WINDOW_S);
-        const excluded2 = [...new Set([...excluded1, ...hop1Top.map(r => r.person_id)])];
-        const b2 = await app.db.backwardTraceStep(hop2Frontier, windowStart2, excluded2);
-        totalMs += b2.elapsed_ms;
-        for (const r of b2.rows.slice(0, 2)) {
-          ribbons.push({
-            kind: "backward",
-            hop: 2,
-            fromId: r.person_id,
-            toId: r.via_id ?? hop2Frontier[0].id,
-            contactT: r.latest_contact,
-            durationS: r.total_contact_s,
-            casesReached: r.cases_reached,
-          });
-        }
+      // Single-query Hop-2 chains directly from Relate two_hop_temporal_chain.cypher (c1.start <= mid_t - 36000)
+      const hop1Ids = new Set(hop1Top.map(r => r.person_id));
+      const hop2Top = twoHop.rows.filter(r => !hop1Ids.has(r.person_id)).slice(0, 2);
+      for (const r of hop2Top) {
+        ribbons.push({
+          kind: "backward",
+          hop: 2,
+          fromId: r.person_id,
+          toId: r.via_id,
+          contactT: r.hop2_t,
+          durationS: r.total_contact_s,
+          casesReached: r.cases_reached,
+        });
       }
+
+      if (twoHop.rows.length > 0) {
+        primaryLabel = "RELATE 2-HOP TEMPORAL CHAIN (1 query)";
+        primaryCypher = twoHop.cypher;
+        primaryParams = twoHop.params;
+        primaryRows = twoHop.rows as unknown as Record<string, unknown>[];
+        primaryCli = "relate query --database data/ward.rl -f queries/two_hop_temporal_chain.cypher";
+      } else if (hop1Top.length > 0) {
+        primaryLabel = "RELATE 1-HOP BACKWARD TRACE";
+        primaryCypher = b1.cypher;
+        primaryParams = b1.params;
+        primaryRows = b1.rows as unknown as Record<string, unknown>[];
+        primaryCli = "relate query --database data/ward.rl -f queries/backward_trace_step.cypher";
+      }
+
+      // Build naive Flat 1-Hop Badge List comparison ribbons (sorted by recency, ignoring latency)
+      const flatRibbons: TraceRibbon[] = flat.rows.slice(0, 4).map((r, idx) => ({
+        kind: "backward",
+        hop: 1,
+        fromId: r.person_id,
+        toId: personId,
+        contactT: r.latest_contact,
+        durationS: r.total_contact_s,
+        casesReached: 1,
+        isTopSource: idx === 0,
+      }));
 
       // ── Hop 1 & Hop 2 Latency-Respecting Forward Exposure ──
       const sinceFwd = Math.max(0, s.liveT - LATENT_S);
@@ -718,7 +825,7 @@ async function executeTool(personId: number, tool: Exclude<ToolId, null>) {
         }
       }
 
-      if (hop1Top.length === 0 || !primaryCypher) {
+      if (!primaryCypher) {
         primaryLabel = "RELATE 2-HOP FORWARD EXPOSURE";
         primaryCypher = f1.cypher;
         primaryParams = f1.params;
@@ -736,7 +843,7 @@ async function executeTool(personId: number, tool: Exclude<ToolId, null>) {
       };
 
       sfx.playTrace();
-      const next = applyTraceRibbons(app.state, app.ward, personId, ribbons, entry);
+      const next = applyTraceRibbons(app.state, app.ward, personId, ribbons, entry, flatRibbons);
       commitState(next, true);
 
       // Write back traced candidates into Relate WASM
@@ -811,18 +918,20 @@ LIMIT 6`;
   }
   if (preset === "twohop") {
     const anchor = [...state.detected.keys()][0] ?? state.mission.firstAlertPerson;
-    const tHi = Math.round(state.liveT);
+    const minLag = Math.min(state.mission.detectDelay, 1_800);
+    const tHi = Math.max(0, Math.round(state.liveT) - minLag);
     const tLo = Math.max(0, tHi - 172_800);
     return `MATCH (caseNode:Person {id: ${anchor}})-[c2:CONTACT]-(mid:Person)
 WHERE c2.start <= ${tHi} AND c2.end >= ${tLo}
-WITH mid, max(c2.start) AS mid_t
-ORDER BY mid_t DESC LIMIT 5
+WITH mid, max(c2.start) AS mid_t, sum(c2.duration_s) AS hop1_s
+ORDER BY hop1_s DESC LIMIT 6
 MATCH (src:Person)-[c1:CONTACT]-(mid)
 WHERE c1.start <= mid_t - 36000 AND c1.end >= ${Math.max(0, tLo - 36000)}
   AND src.id <> ${anchor}
 RETURN src.id AS person_id, src.role AS role,
-       mid.id AS via_id, max(c1.start) AS hop2_t
-ORDER BY hop2_t DESC
+       mid.id AS via_id, sum(c1.duration_s) AS total_s,
+       max(c1.start) AS hop2_t
+ORDER BY total_s DESC
 LIMIT 6`;
   }
   if (preset === "writeback") {
@@ -941,6 +1050,16 @@ function wireEvents(ctx: AppCtx) {
     if (!ctx.state) return;
     sfx.playCard();
     commitState({ ...ctx.state, traceOverlay: null }, true);
+  };
+
+  hud.onToggleTraceView = (mode: "graph" | "flat") => {
+    if (!ctx.state) return;
+    sfx.playCard();
+    commitState(toggleTraceViewMode(ctx.state, mode), true);
+  };
+
+  hud.onToggleAgent = () => {
+    toggleAgent();
   };
 
   hud.onQuickAction = (personId: number, tool: Exclude<ToolId, null>) => {

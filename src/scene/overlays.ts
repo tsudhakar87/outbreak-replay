@@ -1,20 +1,12 @@
 /**
- * scene/overlays.ts — 3D Trace Ribbons, Averted Ghost Arcs, and Projected Callouts.
- *
- * Keeps the living ward uncluttered by showing high-signal overlays only:
- *   1. Subtle pulsing rings around active contact clusters involving highlighted people.
- *   2. Luminous golden-amber (backward source) & coral (forward exposure) 3D TubeGeometry
- *      ribbons with travelling pulse beads when `Relate Graph Trace` is active.
- *   3. Dashed translucent red ghost arcs + mint-green `AVERTED` shield badges whenever
- *      a quarantined transmission is blocked.
- *   4. Crisp projected HTML pins (`POSITIVE`, `INCUBATING`, `LIKELY SOURCE`, hover card,
- *      quarantine padlock).
+ * scene/overlays.ts — 3D Trace Ribbons, Live CCTV Contact Bridges,
+ * Averted Ghost Arcs, and Decluttered Projected Callouts.
  */
 import * as THREE from "three";
 import type { LiveContactPair } from "../choreography.js";
 import type { GameState, InfectedEdge, TraceRibbon, Ward } from "../types.js";
 import { computeTimelineOutcomes, edgeKey } from "../game.js";
-import { fmtDuration, fmtShort, ROLE_LABEL } from "../fmt.js";
+import { fmtDuration, fmtShort, personLabel, personName } from "../fmt.js";
 import type { CharacterLayer } from "./characters.js";
 
 interface AnimatedBead {
@@ -26,6 +18,9 @@ interface AnimatedBead {
 
 interface RibbonLabel {
   pos: THREE.Vector3;
+  fromId: number;
+  toId: number;
+  isPrimary: boolean;
   html: string;
 }
 
@@ -53,7 +48,7 @@ export class OverlayLayer {
   private avertedGroup = new THREE.Group();
   private beads: AnimatedBead[] = [];
   private ribbonLabels: RibbonLabel[] = [];
-  private avertedLabels: RibbonLabel[] = [];
+  private avertedLabels: { pos: THREE.Vector3; html: string }[] = [];
   private lastSignature = "";
   private lastPinsHtml = "";
 
@@ -84,20 +79,27 @@ export class OverlayLayer {
     force = false,
   ): void {
     const outcomes = computeTimelineOutcomes(ward, state.outbreak, state.quarantined, state.quarantineLog);
+    const isPastCctv = state.replayMode || Math.abs(state.viewT - state.liveT) >= 15;
 
-    // 1. Always refresh lightweight live-contact floor halos
+    // 1. Live-contact floor halos + CCTV proximity bridges (scrubbing CCTV reveals physical meetings!)
     disposeGroup(this.contactGroup);
+    const activeRibbons = state.traceOverlay
+      ? (state.traceOverlay.viewMode === "flat"
+          ? (state.traceOverlay.flatRibbons ?? [])
+          : state.traceOverlay.ribbons)
+      : [];
     const interesting = new Set<number>([
       ...state.detected.keys(),
       ...state.swabbed.keys(),
-      ...(state.traceOverlay?.ribbons.flatMap(r => [r.fromId, r.toId]) ?? []),
+      ...activeRibbons.flatMap(r => [r.fromId, r.toId]),
     ]);
+
     for (const pair of activePairs) {
       const isHot = interesting.has(pair.a) || interesting.has(pair.b);
-      const col = isHot ? 0xff7b61 : 0x5fd4e0;
-      const opa = isHot ? 0.65 : 0.34;
+      const col = isHot ? 0xd94848 : isPastCctv ? 0x0e7282 : 0x3fa9b8;
+      const opa = isHot ? 0.72 : isPastCctv ? 0.56 : 0.28;
       const ring = new THREE.Mesh(
-        new THREE.RingGeometry(0.95, 1.12, 28),
+        new THREE.RingGeometry(0.92, isPastCctv ? 1.18 : 1.10, 28),
         new THREE.MeshBasicMaterial({
           color: col,
           transparent: true,
@@ -109,6 +111,24 @@ export class OverlayLayer {
       ring.rotation.x = -Math.PI / 2;
       ring.position.set(pair.midX, 0.055, pair.midZ);
       this.contactGroup.add(ring);
+
+      // In CCTV rewind / replay mode, draw crisp floor proximity bridge between the two meeting people
+      if (isPastCctv || isHot) {
+        const pa = characters.getWorldPos(pair.a, 0.14);
+        const pb = characters.getWorldPos(pair.b, 0.14);
+        if (pa && pb && pa.distanceTo(pb) > 0.15) {
+          const lineGeo = new THREE.BufferGeometry().setFromPoints([pa, pb]);
+          const line = new THREE.Line(
+            lineGeo,
+            new THREE.LineBasicMaterial({
+              color: col,
+              transparent: true,
+              opacity: isHot ? 0.85 : 0.65,
+            }),
+          );
+          this.contactGroup.add(line);
+        }
+      }
     }
 
     // Compute signature for heavier TubeGeometry ribbons + averted ghost arcs
@@ -119,7 +139,8 @@ export class OverlayLayer {
     );
     const sig = JSON.stringify({
       tr: state.traceOverlay?.anchorId ?? null,
-      trN: state.traceOverlay?.ribbons.length ?? 0,
+      trM: state.traceOverlay?.viewMode ?? "graph",
+      trN: activeRibbons.length,
       av: visibleAverted.map(e => edgeKey(e)),
       q: [...state.quarantined.keys()],
       over: state.over,
@@ -130,15 +151,16 @@ export class OverlayLayer {
     if (!force && sig === this.lastSignature) return;
     this.lastSignature = sig;
 
-    // 2. Relate Graph Trace golden/coral 3D ribbons
+    // 2. Relate Graph Trace (or Flat 1-Hop Comparison) 3D ribbons
     disposeGroup(this.traceGroup);
     this.beads = [];
     this.ribbonLabels = [];
 
+    const isFlatView = state.traceOverlay?.viewMode === "flat";
     if (state.traceOverlay) {
-      for (const r of state.traceOverlay.ribbons) {
-        this._addTraceRibbon(r, characters);
-      }
+      activeRibbons.forEach((r, idx) => {
+        this._addTraceRibbon(r, characters, isFlatView, idx === 0 || (r.hop >= 2 && idx <= 3));
+      });
     }
 
     // 3. Averted ghost arcs (+ true red chain in post-mission replay mode)
@@ -158,53 +180,60 @@ export class OverlayLayer {
     }
   }
 
-  private _addTraceRibbon(r: TraceRibbon, characters: CharacterLayer): void {
+  private _addTraceRibbon(
+    r: TraceRibbon,
+    characters: CharacterLayer,
+    isFlatView: boolean,
+    isPrimary: boolean,
+  ): void {
     const pFrom = characters.getWorldPos(r.fromId, 1.3);
     const pTo   = characters.getWorldPos(r.toId, 1.3);
     if (!pFrom || !pTo) return;
 
     const dist = pFrom.distanceTo(pTo);
     const isHop2 = r.hop >= 2;
-    const lift = Math.max(isHop2 ? 3.2 : 2.3, Math.min(5.8, dist * (isHop2 ? 0.42 : 0.32)));
+    const lift = Math.max(isHop2 ? 3.2 : 2.3, Math.min(5.6, dist * (isHop2 ? 0.42 : 0.30)));
     const curve = makeArc(pFrom, pTo, lift);
 
     const isBack = r.kind === "backward";
-    const color = isHop2
-      ? (isBack ? 0xffe08a : 0xffa987)
-      : (isBack ? (r.isTopSource ? 0xffd15c : 0xf4b942) : 0xff7c5c);
+    const color = isFlatView
+      ? (r.isTopSource ? 0x9aaab5 : 0xb4c2cb)
+      : isHop2
+        ? (isBack ? 0xffd66b : 0xff9f7a)
+        : (isBack ? (r.isTopSource ? 0xf5b82e : 0xe3a832) : 0xe6654e);
 
-    if (isHop2) {
-      // Hop 2+ indirect time-respecting chain: crisp elevated dashed arc + subtle bead
+    if (isHop2 || isFlatView) {
       const pts = curve.getPoints(32);
       const geo = new THREE.BufferGeometry().setFromPoints(pts);
       const line = new THREE.Line(
         geo,
         new THREE.LineDashedMaterial({
           color,
-          dashSize: 0.42,
-          gapSize: 0.25,
+          dashSize: isFlatView ? 0.32 : 0.44,
+          gapSize: isFlatView ? 0.28 : 0.22,
           transparent: true,
-          opacity: 0.82,
+          opacity: isFlatView ? 0.78 : 0.90,
         }),
       );
       line.computeLineDistances();
       this.traceGroup.add(line);
 
-      const bead = new THREE.Mesh(
-        new THREE.SphereGeometry(0.14, 8, 8),
-        new THREE.MeshBasicMaterial({ color: 0xfff8dc }),
-      );
-      this.traceGroup.add(bead);
-      this.beads.push({ mesh: bead, curve, phase: (r.fromId % 5) * 0.2, speed: 0.35 });
+      if (!isFlatView) {
+        const bead = new THREE.Mesh(
+          new THREE.SphereGeometry(0.14, 8, 8),
+          new THREE.MeshBasicMaterial({ color: 0xfff8dc }),
+        );
+        this.traceGroup.add(bead);
+        this.beads.push({ mesh: bead, curve, phase: (r.fromId % 5) * 0.2, speed: 0.35 });
+      }
     } else {
-      // Hop 1 direct link: solid glowing tube + outer halo + bead
       const radius = r.isTopSource ? 0.13 : 0.085;
       const tube = new THREE.Mesh(
         new THREE.TubeGeometry(curve, 28, radius, 8, false),
         new THREE.MeshBasicMaterial({
           color,
           transparent: true,
-          opacity: r.isTopSource ? 0.92 : 0.76,
+          opacity: r.isTopSource ? 0.92 : 0.74,
         }),
       );
       this.traceGroup.add(tube);
@@ -214,27 +243,34 @@ export class OverlayLayer {
         new THREE.MeshBasicMaterial({
           color,
           transparent: true,
-          opacity: r.isTopSource ? 0.24 : 0.14,
+          opacity: r.isTopSource ? 0.24 : 0.12,
           depthWrite: false,
         }),
       );
       this.traceGroup.add(glow);
 
       const bead = new THREE.Mesh(
-        new THREE.SphereGeometry(r.isTopSource ? 0.22 : 0.16, 10, 10),
+        new THREE.SphereGeometry(r.isTopSource ? 0.21 : 0.15, 10, 10),
         new THREE.MeshBasicMaterial({ color: 0xfff8dc }),
       );
       this.traceGroup.add(bead);
       this.beads.push({ mesh: bead, curve, phase: (r.fromId % 7) * 0.14, speed: 0.42 });
     }
 
-    // Midpoint timestamp + duration + hop pill
+    // Store midpoint label — rendered ONLY if primary or hovered (prevents 8-sticker pileups!)
     const mid = curve.getPoint(0.5);
-    mid.y += 0.42;
-    const hopTag = isHop2 ? `<span class="hop-tag">HOP ${r.hop}</span> ` : "";
+    mid.y += 0.38;
+    const hopTag = isFlatView
+      ? `<span class="hop-tag" style="background:#dde6eb;color:#314954">FLAT 1-HOP</span> `
+      : isHop2
+        ? `<span class="hop-tag">HOP ${r.hop}</span> `
+        : "";
     this.ribbonLabels.push({
       pos: mid,
-      html: `<div class="pin pin-time ${isBack ? "pin-gold" : "pin-coral"}">${hopTag}${fmtShort(r.contactT)} · ${fmtDuration(r.durationS)}</div>`,
+      fromId: r.fromId,
+      toId: r.toId,
+      isPrimary,
+      html: `<div class="pin pin-time ${isFlatView ? "" : isBack ? "pin-gold" : "pin-coral"}">${hopTag}${fmtShort(r.contactT)} · ${fmtDuration(r.durationS)}</div>`,
     });
   }
 
@@ -313,22 +349,38 @@ export class OverlayLayer {
       };
     };
 
-    // 1. High-signal person badges first (highest priority so they stay closest to the character)
     const labeledIds = new Set<number>();
-    const topSrcId = state.traceOverlay?.topSourceId ?? null;
+    const tr = state.traceOverlay;
+    const isFlatView = tr?.viewMode === "flat";
 
-    if (topSrcId !== null) {
-      const wp = characters.getWorldPos(topSrcId, 2.05);
-      if (wp) {
-        const p = project(wp);
-        if (!p.behind) {
-          const cases = state.traceOverlay!.topSourceCases;
-          const person = ward.byId.get(topSrcId)!;
-          pins.push({
-            x: p.x, y: p.y, cls: "scene-pin scene-pin-clickable", attrs: `data-person-id="${topSrcId}"`, priority: 1,
-            inner: `<div class="pin pin-source"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="4"/><circle cx="12" cy="12" r="1" fill="currentColor"/></svg>LIKELY SOURCE · ${ROLE_LABEL[person.role]} #${topSrcId} (${cases} case${cases > 1 ? "s" : ""})</div>`,
-          });
-          labeledIds.add(topSrcId);
+    // 1. Trace Suspect / Multi-Case Hub badge (no spoiler on single-case traces!)
+    if (tr) {
+      const highlightId = isFlatView ? (tr.flatTopDecoyId ?? null) : tr.topSourceId;
+      if (highlightId !== null && ward.byId.has(highlightId)) {
+        const wp = characters.getWorldPos(highlightId, 2.05);
+        if (wp) {
+          const p = project(wp);
+          if (!p.behind) {
+            const person = ward.byId.get(highlightId)!;
+            const cases = tr.topSourceCases;
+            let badgeText: string;
+            let badgeCls = "pin-source";
+            if (isFlatView) {
+              const r0 = tr.flatRibbons?.[0];
+              badgeText = `FLAT #1 · ${personName(person)} (${r0 ? fmtDuration(r0.durationS) : "recent"})`;
+              badgeCls = "pin-time";
+            } else if (cases >= 2) {
+              badgeText = `MULTI-CASE HUB · ${personName(person)} (${cases} cases)`;
+            } else {
+              const r0 = tr.ribbons.find(r => r.fromId === highlightId);
+              badgeText = `TOP SUSPECT · ${personName(person)}${r0 ? ` · ${fmtDuration(r0.durationS)}` : ""}`;
+            }
+            pins.push({
+              x: p.x, y: p.y, cls: "scene-pin scene-pin-clickable", attrs: `data-person-id="${highlightId}"`, priority: 1,
+              inner: `<div class="pin ${badgeCls}"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="4"/><circle cx="12" cy="12" r="1" fill="currentColor"/></svg>${badgeText}</div>`,
+            });
+            labeledIds.add(highlightId);
+          }
         }
       }
     }
@@ -342,7 +394,7 @@ export class OverlayLayer {
         const person = ward.byId.get(id)!;
         pins.push({
           x: p.x, y: p.y, cls: "scene-pin scene-pin-clickable", attrs: `data-person-id="${id}"`, priority: 1,
-          inner: `<div class="pin pin-positive">POSITIVE · ${ROLE_LABEL[person.role]} #${id}</div>`,
+          inner: `<div class="pin pin-positive">POSITIVE · ${personName(person)}</div>`,
         });
         labeledIds.add(id);
       }
@@ -357,7 +409,7 @@ export class OverlayLayer {
         const person = ward.byId.get(id)!;
         pins.push({
           x: p.x, y: p.y, cls: "scene-pin scene-pin-clickable", attrs: `data-person-id="${id}"`, priority: 1,
-          inner: `<div class="pin pin-incubating">FEVER? · ${ROLE_LABEL[person.role]} #${id}</div>`,
+          inner: `<div class="pin pin-incubating">FEVER? · ${personName(person)}</div>`,
         });
         labeledIds.add(id);
       }
@@ -369,6 +421,7 @@ export class OverlayLayer {
       if (!wp) continue;
       const p = project(wp);
       if (!p.behind) {
+        const person = ward.byId.get(id)!;
         const cls =
           rec.status === "clean"      ? "pin-clean" :
           rec.status === "incubating" ? "pin-incubating" :
@@ -379,7 +432,7 @@ export class OverlayLayer {
                                         "CONTAGIOUS";
         pins.push({
           x: p.x, y: p.y, cls: "scene-pin scene-pin-clickable", attrs: `data-person-id="${id}"`, priority: 2,
-          inner: `<div class="pin ${cls}">${tag} · #${id}</div>`,
+          inner: `<div class="pin ${cls}">${tag} · ${personName(person)}</div>`,
         });
         labeledIds.add(id);
       }
@@ -396,7 +449,7 @@ export class OverlayLayer {
         const person = ward.byId.get(id)!;
         pins.push({
           x: p.x, y: p.y, cls: "scene-pin scene-pin-clickable", attrs: `data-person-id="${id}"`, priority: 2,
-          inner: `<div class="pin pin-query"><svg width="11" height="11" viewBox="0 0 24 24" fill="currentColor"><path d="M13 2L4 14h7l-1 8 9-12h-7l1-8z"/></svg>${ROLE_LABEL[person.role]} #${id}</div>`,
+          inner: `<div class="pin pin-query"><svg width="11" height="11" viewBox="0 0 24 24" fill="currentColor"><path d="M13 2L4 14h7l-1 8 9-12h-7l1-8z"/></svg>${personLabel(person)}</div>`,
         });
         labeledIds.add(id);
         qShown++;
@@ -415,14 +468,18 @@ export class OverlayLayer {
       }
     }
 
-    // 4. Trace ribbon timestamp labels + Averted shields (lower priority -> nudge upward if colliding)
+    // 4. Decluttered ribbon labels: show ONLY ribbons touching hoveredId, or max 2 primary ribbons!
+    let shownLabels = 0;
     for (const rl of this.ribbonLabels) {
+      const touchesHover = hoveredId !== null && (rl.fromId === hoveredId || rl.toId === hoveredId);
+      if (!touchesHover && (!rl.isPrimary || shownLabels >= 2)) continue;
       const p = project(rl.pos);
       if (!p.behind) {
         pins.push({ x: p.x, y: p.y, cls: "scene-pin", attrs: "", priority: 3, inner: rl.html });
+        shownLabels++;
       }
     }
-    const shownAverted = this.avertedLabels.slice(-8);
+    const shownAverted = this.avertedLabels.slice(-6);
     for (const al of shownAverted) {
       const p = project(al.pos);
       if (!p.behind) {
@@ -430,7 +487,7 @@ export class OverlayLayer {
       }
     }
 
-    // 5. Hovered character tooltip
+    // 5. Hovered character tooltip (shows memorable name + Cypher #id)
     if (hoveredId !== null) {
       const yOff = labeledIds.has(hoveredId) ? 2.85 : 2.15;
       const wp = characters.getWorldPos(hoveredId, yOff);
@@ -441,12 +498,12 @@ export class OverlayLayer {
           const actionHint =
             state.activeTool === "swab"       ? " · Click to Swab" :
             state.activeTool === "quarantine" ? " · Click to Quarantine" :
-            state.activeTool === "trace"      ? " · Click to Relate Trace" :
+            state.activeTool === "trace"      ? " · Click to Graph Trace" :
                                                 "";
           if (!labeledIds.has(hoveredId) || actionHint) {
             pins.push({
               x: p.x, y: p.y, cls: "scene-pin scene-pin-hover", attrs: "", priority: 4,
-              inner: `<div class="pin pin-hover">${ROLE_LABEL[person.role]} #${hoveredId}${actionHint}</div>`,
+              inner: `<div class="pin pin-hover">${personLabel(person)}${actionHint}</div>`,
             });
           }
         }
@@ -458,7 +515,7 @@ export class OverlayLayer {
     for (const pin of pins) {
       let py = pin.y;
       for (let guard = 0; guard < 5; guard++) {
-        const hit = placed.find(o => Math.abs(o.x - pin.x) < 126 && Math.abs(o.y - py) < 26);
+        const hit = placed.find(o => Math.abs(o.x - pin.x) < 134 && Math.abs(o.y - py) < 26);
         if (!hit) break;
         py = hit.y - 28;
       }

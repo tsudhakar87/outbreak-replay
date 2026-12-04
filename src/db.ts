@@ -237,6 +237,29 @@ export class DB {
     return this.call<BackwardTraceRow>("backward-trace-step", { frontier, windowStart, excluded });
   }
 
+  twoHopTemporalChain(
+    cases: { id: number; t: number }[],
+    minLag: number,
+    windowStart: number,
+    excluded: number[],
+  ) {
+    return this.call<import("./types.js").TwoHopChainRow>("two-hop-temporal-chain", {
+      cases,
+      minLag,
+      windowStart,
+      excluded,
+    });
+  }
+
+  flatBadgeList(personId: number, until: number, windowStart: number, excluded: number[]) {
+    return this.call<import("./types.js").FlatBadgeRow>("flat-badge-list", {
+      personId,
+      until,
+      windowStart,
+      excluded,
+    });
+  }
+
   forwardExposure(personId: number, since: number, until: number, excluded: number[]) {
     return this.call<ForwardExposureRow>("forward-exposure", { personId, since, until, excluded });
   }

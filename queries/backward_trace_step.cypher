@@ -1,7 +1,8 @@
-// backward_trace_step — iterative time-respecting multi-hop backward expansion (1 round)
-// Given $frontier = [{id, t, case_id}], finds earlier contacts where src met the frontier
-// node BEFORE its arrival bound f.t (latest-departure backward step). Repeat 2–3 rounds
-// to trace upstream sources across multi-hop chains while rejecting impossible time orderings.
+// backward_trace_step — biologically plausible multi-case backward expansion.
+// Given $frontier = [{id, t, case_id}], finds contacts where src met the frontier
+// node AT OR BEFORE f.t (already adjusted for biological lag), ranked by multi-case
+// intersection first, then cumulative contact duration (preventing 20-second hallway
+// brush-bys from outranking sustained 45-minute exposures).
 //
 // $frontier:    [{id, t, case_id}] — current backward search frontier
 // $windowStart: number             — earliest contact timestamp to consider
@@ -16,9 +17,9 @@ WITH src, f.id AS via_id, f.case_id AS case_id,
      sum(c.duration_s) AS contact_s
 RETURN src.id                  AS person_id,
        src.role                AS role,
-       via_id                  AS via_id,
+       max(via_id)             AS via_id,
        count(DISTINCT case_id) AS cases_reached,
        max(latest_contact)     AS latest_contact,
        sum(contact_s)          AS total_contact_s
-ORDER BY cases_reached DESC, latest_contact DESC, total_contact_s DESC
+ORDER BY cases_reached DESC, total_contact_s DESC, latest_contact DESC
 LIMIT 6

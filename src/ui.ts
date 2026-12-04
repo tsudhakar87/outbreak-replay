@@ -3,6 +3,7 @@
  * Clinical Dossier Evidence Lab & Debrief, and Single-Row Sandbox Toolbar.
  */
 import type {
+  AgentStep,
   GameState,
   MissionMeta,
   PolicyBenchmark,
@@ -10,8 +11,8 @@ import type {
   ToolId,
   Ward,
 } from "./types.js";
-import { evaluateBenchmark, isOutbreakContained, nextEventTime, SPEEDS } from "./game.js";
-import { fmtDuration, fmtShort, fmtTime, ROLE_LABEL } from "./fmt.js";
+import { computeWardHealth, evaluateBenchmark, isOutbreakContained, nextEventTime, SPEEDS } from "./game.js";
+import { fmtDuration, fmtShort, fmtTime, personLabel } from "./fmt.js";
 import { getTutorialStep, TUTORIAL_OUTBREAK_ID } from "./tutorial.js";
 
 // ─── Uniform Monochrome SVG Icon Set (zero OS emojis!) ────────────────────────
@@ -108,6 +109,8 @@ export class GameHUD {
   onExportCypher: (() => void) | null = null;
   onOpenHealth: (() => void) | null = null;
   onShareReplay: (() => Promise<boolean> | boolean) | null = null;
+  onToggleTraceView: ((mode: "graph" | "flat") => void) | null = null;
+  onToggleAgent: (() => void) | null = null;
 
   private hudEl: HTMLElement;
   private debriefEl: HTMLElement;
@@ -115,6 +118,11 @@ export class GameHUD {
   private cypherOpen = false;
   private cctvOpen = false;
   private selectedPersonId: number | null = null;
+  private inspectorRelateContacts: {
+    personId: number;
+    rows: { other_id: number; other_role: string; start: number; end: number; duration_s: number }[];
+  } | null = null;
+  private agentActive = false;
   private lastCopiedAt = 0;
   private lastSyncedCypherKey = "";
   private lastDayHandoffShown = 0;
@@ -135,6 +143,13 @@ export class GameHUD {
   private scrubInput!: HTMLInputElement;
   private scrubMinEl!: HTMLElement;
   private scrubMaxEl!: HTMLElement;
+  private wardCasesEl!: HTMLElement;
+  private wardStaffEl!: HTMLElement;
+  private agentToggleBtn!: HTMLButtonElement;
+  private agentFeedEl!: HTMLElement;
+  private agentFeedTitleEl!: HTMLElement;
+  private agentFeedListEl!: HTMLElement;
+  private agentStopBtn!: HTMLButtonElement;
   private debriefPillBtn!: HTMLButtonElement;
   private fxToastStack!: HTMLElement;
   private tickerEl!: HTMLElement;
@@ -143,6 +158,9 @@ export class GameHUD {
   private tickerFastFwdBtn!: HTMLButtonElement;
   private tickerCancelBtn!: HTMLButtonElement;
   private tickerClearTraceBtn!: HTMLButtonElement;
+  private traceModeSegEl!: HTMLElement;
+  private traceModeGraphBtn!: HTMLButtonElement;
+  private traceModeFlatBtn!: HTMLButtonElement;
   private personCardEl!: HTMLElement;
   private cardSwab!: HTMLButtonElement;
   private cardQuar!: HTMLButtonElement;
@@ -227,17 +245,43 @@ export class GameHUD {
           <div class="fx-toast-stack" id="fx-toast-stack"></div>
         </div>
 
-        <!-- Top-Right Column: View Debrief (post-shift only) + Selected NPC Inspector -->
+        <!-- Top-Right Column: Ward Status Strip + Post-Shift Debrief + Selected NPC Inspector -->
         <div class="hud-right-col">
+          <div class="hud-ward-strip hw-panel hud-box" id="hud-ward-strip">
+            <div class="ws-stat" title="Confirmed positive cases on the ward">
+              <span class="ws-val" id="ws-cases">0</span>
+              <span class="ws-lbl">Cases</span>
+            </div>
+            <div class="ws-sep"></div>
+            <div class="ws-stat" title="Ward staffing capacity (-15% per healthy staff isolated; <=40% triggers Ward Shutdown)">
+              <span class="ws-val val-mint" id="ws-staff">100%</span>
+              <span class="ws-lbl">Staffing</span>
+            </div>
+            <div class="ws-sep"></div>
+            <button class="agent-btn" id="btn-agent-toggle" title="Watch autonomous Relate WASM agent investigate this shift">${ICO.bolt}<span>Auto-Agent</span></button>
+          </div>
           <button class="cctv-btn cctv-btn-play hud-box" id="btn-debrief-pill" style="display:none;min-width:auto;padding:5px 12px">${ICO.chart}<span>View Debrief</span></button>
           <div class="hud-person-card hw-panel hud-box" id="hud-person-card"></div>
         </div>
+      </div>
+
+      <!-- Left-Docked Autonomous Relate Agent Reasoning Feed -->
+      <div class="hud-agent-feed hw-panel hud-box" id="hud-agent-feed">
+        <div class="af-head">
+          <span class="af-title">${ICO.bolt}<span id="af-title-text">RELATE AUTO-INVESTIGATOR</span></span>
+          <button class="mini-btn" id="af-stop-btn" style="padding:2px 7px;font-size:10px">Take Over</button>
+        </div>
+        <div class="af-list" id="af-list"></div>
       </div>
 
       <!-- Bottom-Center Unified Action Dock + Integrated Status Lip -->
       <div class="hud-dock-wrap hud-box">
         <div class="dock-ticker tone-info" id="hud-banner">
           <span class="tk-msg"><span class="tk-dot"></span><span id="hud-banner-text">Monitoring live ward shift…</span></span>
+          <div class="trace-mode-seg" id="hud-trace-mode-seg" style="display:none" role="group" aria-label="Trace Graph Mode">
+            <button class="trace-mode-btn active" id="btn-trace-graph" title="Latency-aware 2-hop temporal Cypher in Relate">Relate 2-Hop</button>
+            <button class="trace-mode-btn" id="btn-trace-flat" title="Naive 1-hop recency badge list (shows decoys)">Flat 1-Hop</button>
+          </div>
           <button class="ticker-contained-btn" id="hud-fastfwd-btn" style="display:none">Outbreak Contained · Fast-Forward ⏭</button>
           <button class="ticker-resume-btn" id="hud-resume-btn" style="display:none">Resume Shift ▶</button>
           <button class="ticker-chip" id="hud-cancel-tool-btn" style="display:none">Cancel [Esc]</button>
@@ -316,6 +360,13 @@ ORDER BY total_s DESC LIMIT 6</textarea>
     this.scrubInput          = q("#cctv-scrub");
     this.scrubMinEl          = q("#scrub-min");
     this.scrubMaxEl          = q("#scrub-max");
+    this.wardCasesEl         = q("#ws-cases");
+    this.wardStaffEl         = q("#ws-staff");
+    this.agentToggleBtn      = q("#btn-agent-toggle");
+    this.agentFeedEl         = q("#hud-agent-feed");
+    this.agentFeedTitleEl    = q("#af-title-text");
+    this.agentFeedListEl     = q("#af-list");
+    this.agentStopBtn        = q("#af-stop-btn");
     this.debriefPillBtn      = q("#btn-debrief-pill");
     this.fxToastStack        = q("#fx-toast-stack");
     this.tickerEl            = q("#hud-banner");
@@ -324,6 +375,9 @@ ORDER BY total_s DESC LIMIT 6</textarea>
     this.tickerFastFwdBtn    = q("#hud-fastfwd-btn");
     this.tickerCancelBtn     = q("#hud-cancel-tool-btn");
     this.tickerClearTraceBtn = q("#hud-clear-trace-btn");
+    this.traceModeSegEl      = q("#hud-trace-mode-seg");
+    this.traceModeGraphBtn   = q("#btn-trace-graph");
+    this.traceModeFlatBtn    = q("#btn-trace-flat");
     this.personCardEl        = q("#hud-person-card");
     this.cardSwab            = q("#card-swab");
     this.cardQuar            = q("#card-quar");
@@ -381,6 +435,13 @@ ORDER BY total_s DESC LIMIT 6</textarea>
     q("#btn-csv").addEventListener("click", () => { closeMenu(); this.onExportCsv?.(); });
     q("#btn-debrief").addEventListener("click", () => { closeMenu(); this.onFinishEarly?.(); });
     this.debriefPillBtn.addEventListener("click", () => this.onFinishEarly?.());
+    this.agentToggleBtn.addEventListener("click", () => this.onToggleAgent?.());
+    this.agentStopBtn.addEventListener("click", () => {
+      if (this.agentActive) this.onToggleAgent?.();
+      else this.agentFeedEl.classList.remove("open");
+    });
+    this.traceModeGraphBtn.addEventListener("click", () => this.onToggleTraceView?.("graph"));
+    this.traceModeFlatBtn.addEventListener("click", () => this.onToggleTraceView?.("flat"));
     this.playBtn.addEventListener("click", () => this.onTogglePlay?.());
     for (const item of this.speedBtns) {
       item.btn.addEventListener("click", () => this.onSetSpeed?.(item.secsPerRealSec));
@@ -452,12 +513,57 @@ ORDER BY total_s DESC LIMIT 6</textarea>
       this.debriefShownForOver = false;
       this.lastDayHandoffShown = 0;
       this.selectedPersonId = null;
+      this.inspectorRelateContacts = null;
       this.cctvOpen = false;
+      this.setAgentState(false, []);
+    }
+  }
+
+  setAgentState(active: boolean, steps: AgentStep[]): void {
+    this.agentActive = active;
+    this.agentToggleBtn.classList.toggle("active", active);
+    this.agentToggleBtn.innerHTML = active
+      ? `${ICO.bolt}<span>Stop Agent</span>`
+      : `${ICO.bolt}<span>Auto-Agent</span>`;
+    this.agentFeedTitleEl.textContent = active ? "RELATE AUTO-AGENT · LIVE" : "RELATE AUTO-AGENT · LOG";
+    this.agentStopBtn.textContent = active ? "Take Over" : "Hide";
+    const show = active || steps.length > 0;
+    this.agentFeedEl.classList.toggle("open", show);
+    if (!show) return;
+
+    if (steps.length === 0) {
+      this.agentFeedListEl.innerHTML = `<div class="af-step"><div class="af-step-meta"><span>READY</span><span>WASM</span></div><div class="af-step-msg">Querying Relate graph telemetry…</div></div>`;
+      return;
+    }
+
+    this.agentFeedListEl.innerHTML = [...steps].reverse().slice(0, 8).map(st => `
+      <div class="af-step tone-${st.tone}">
+        <div class="af-step-meta">
+          <span>${escapeHtml(st.tool)}</span>
+          <span>${fmtShort(st.atT)}${st.elapsedMs > 0 ? ` · ${st.elapsedMs.toFixed(1)} ms` : ""}</span>
+        </div>
+        <div class="af-step-msg">${escapeHtml(st.summary)}</div>
+      </div>
+    `).join("");
+  }
+
+  setInspectorContacts(
+    personId: number,
+    rows: { other_id: number; other_role: string; start: number; end: number; duration_s: number }[],
+    state: GameState | null,
+    ward: Ward | null,
+  ): void {
+    this.inspectorRelateContacts = { personId, rows };
+    if (this.selectedPersonId === personId && state && ward) {
+      this._renderPersonCard(state, ward);
     }
   }
 
   setSelectedPerson(personId: number | null, state: GameState | null, ward: Ward | null): void {
     this.selectedPersonId = personId;
+    if (personId === null || this.inspectorRelateContacts?.personId !== personId) {
+      this.inspectorRelateContacts = null;
+    }
     if (state && ward) this._renderPersonCard(state, ward);
   }
 
@@ -530,6 +636,12 @@ ORDER BY total_s DESC LIMIT 6</textarea>
     this.scrubMinEl.textContent = fmtShort(mission.minViewT);
     this.scrubMaxEl.textContent = state.replayMode ? fmtShort(mission.endT) : "LIVE";
 
+    const wh = computeWardHealth(state, ward);
+    this.wardCasesEl.textContent = String(wh.activeCases);
+    this.wardCasesEl.className = `ws-val ${wh.activeCases >= 4 ? "val-coral" : ""}`;
+    this.wardStaffEl.textContent = `${wh.staffingPct}%`;
+    this.wardStaffEl.className = `ws-val ${wh.staffingPct <= 55 ? "val-coral" : wh.staffingPct <= 85 ? "val-gold" : "val-mint"}`;
+
     this.debriefPillBtn.style.display = state.over ? "inline-flex" : "none";
 
     const tutStep = getTutorialStep(state);
@@ -538,6 +650,7 @@ ORDER BY total_s DESC LIMIT 6</textarea>
     const showInlineResume = state.paused && !state.over && !state.dayHandoff && !showFastFwd && (!tutStep || tutStep.step === 4);
     const showCancel = Boolean(state.activeTool) && !state.over;
     const showClearTrace = Boolean(state.traceOverlay) && !state.over;
+    const showTraceMode = Boolean(state.traceOverlay && (state.traceOverlay.flatRibbons?.length ?? 0) > 0 && !state.over);
 
     if (tutStep) {
       this.tickerEl.style.display = "flex";
@@ -557,6 +670,12 @@ ORDER BY total_s DESC LIMIT 6</textarea>
       this.tickerTextEl.textContent = state.activeTool ? "Click any glowing character on the ward." : "Monitoring live ward shift…";
     } else {
       this.tickerEl.style.display = "none";
+    }
+    this.traceModeSegEl.style.display = showTraceMode ? "inline-flex" : "none";
+    if (showTraceMode && state.traceOverlay) {
+      const isFlat = state.traceOverlay.viewMode === "flat";
+      this.traceModeGraphBtn.classList.toggle("active", !isFlat);
+      this.traceModeFlatBtn.classList.toggle("active-flat", isFlat);
     }
     this.tickerFastFwdBtn.style.display    = showFastFwd ? "inline-flex" : "none";
     this.tickerResumeBtn.style.display     = showInlineResume ? "inline-flex" : "none";
@@ -719,25 +838,54 @@ ORDER BY total_s DESC LIMIT 6</textarea>
       hintText = "Reported chills/fever — swab first to rule out a false alarm before isolating!";
     }
 
-    // Aggregate top 3 recent contacts in the last 24h up to liveT
-    const durByPartner = new Map<number, number>();
-    for (const c of ward.adj.get(id) ?? []) {
-      if (c.start <= state.liveT && c.end >= state.liveT - 86_400) {
-        const other = c.a === id ? c.b : c.a;
-        durByPartner.set(other, (durByPartner.get(other) ?? 0) + c.duration_s);
+    // Aggregate top 3 recent contacts in the last 48h up to liveT (powered by Relate observe.cypher when ready)
+    const minLag = 300;
+    const windowLo = state.liveT - 172_800;
+    const relateRows = this.inspectorRelateContacts?.personId === id ? this.inspectorRelateContacts.rows : null;
+    const byPartner = new Map<number, { dur: number; earliestStart: number; latestStart: number }>();
+
+    if (relateRows) {
+      for (const r of relateRows) {
+        if (r.start <= state.liveT && r.end >= windowLo) {
+          const prev = byPartner.get(r.other_id);
+          if (!prev) {
+            byPartner.set(r.other_id, { dur: r.duration_s, earliestStart: r.start, latestStart: r.start });
+          } else {
+            prev.dur += r.duration_s;
+            if (r.start < prev.earliestStart) prev.earliestStart = r.start;
+            if (r.start > prev.latestStart) prev.latestStart = r.start;
+          }
+        }
+      }
+    } else {
+      for (const c of ward.adj.get(id) ?? []) {
+        if (c.start <= state.liveT && c.end >= windowLo) {
+          const other = c.a === id ? c.b : c.a;
+          const prev = byPartner.get(other);
+          if (!prev) {
+            byPartner.set(other, { dur: c.duration_s, earliestStart: c.start, latestStart: c.start });
+          } else {
+            prev.dur += c.duration_s;
+            if (c.start < prev.earliestStart) prev.earliestStart = c.start;
+            if (c.start > prev.latestStart) prev.latestStart = c.start;
+          }
+        }
       }
     }
-    const topContacts = [...durByPartner.entries()]
-      .sort((a, b) => b[1] - a[1])
+
+    const topContacts = [...byPartner.entries()]
+      .sort((a, b) => b[1].dur - a[1].dur)
       .slice(0, 3);
 
     const contactsHtml = topContacts.length > 0
-      ? topContacts.map(([oid, dur]) => {
+      ? topContacts.map(([oid, info]) => {
           const op = ward.byId.get(oid);
-          const lbl = op ? `${ROLE_LABEL[op.role]} #${oid}` : `#${oid}`;
-          return `<div class="pcard-c-row"><span>${lbl}</span><span class="pcard-c-dur">${fmtDuration(dur)}</span></div>`;
+          const lbl = op ? personLabel(op) : `#${oid}`;
+          const viable = info.earliestStart <= state.liveT - minLag;
+          const bioBadge = `<span class="pcard-c-bio ${viable ? "viable" : "recent"}" title="${viable ? "Plausible incubation window (earlier than detection lag)" : "Too recent for incubation — bystander or onward exposure"}">${viable ? "● Viable" : "○ <5m"}</span>`;
+          return `<div class="pcard-c-row"><span>${escapeHtml(lbl)}</span><span><span class="pcard-c-dur">${fmtDuration(info.dur)}</span>${bioBadge}</span></div>`;
         }).join("")
-      : `<div class="pcard-c-row" style="color:var(--muted)"><span>No contacts in last 24 h</span></div>`;
+      : `<div class="pcard-c-row" style="color:var(--muted)"><span>No contacts in last 48 h</span></div>`;
 
     const quarBtnHtml = qT !== undefined
       ? `<button class="pcard-btn quar" data-act="release">Release</button>`
@@ -746,7 +894,7 @@ ORDER BY total_s DESC LIMIT 6</textarea>
     this.personCardEl.classList.add("open");
     this.personCardEl.innerHTML = `
       <div class="pcard-head">
-        <span class="pcard-name">${ROLE_LABEL[person.role]} #${id}</span>
+        <span class="pcard-name">${escapeHtml(personLabel(person))}</span>
         <div class="pcard-head-right">
           <span class="pcard-status ${statusCls}">${statusText}</span>
           <button class="pcard-close" id="pcard-close-btn" title="Close Inspector">${ICO.close}</button>
@@ -754,7 +902,7 @@ ORDER BY total_s DESC LIMIT 6</textarea>
       </div>
       <div class="pcard-hint">${hintText}</div>
       <div class="pcard-contacts">
-        <div class="pcard-c-title">Top Recent Contacts (24h · ${durByPartner.size} total)</div>
+        <div class="pcard-c-title">Contacts (48h · ${byPartner.size} total${relateRows ? " · Relate" : ""})</div>
         ${contactsHtml}
       </div>
       <div class="pcard-actions">
@@ -784,30 +932,36 @@ ORDER BY total_s DESC LIMIT 6</textarea>
     const pctYours  = Math.round((b.yourCases / maxCases) * 100);
 
     const isTut = state.outbreak.id === TUTORIAL_OUTBREAK_ID;
-    const summaryNote = isTut
-      ? `You've mastered the loop: 2-hop Relate Trace, Rapid Swab, and Quarantine. Ready for the real 75-person Lyon hospital ward!`
-      : b.rank === "Gold"
-        ? `Severed the transmission hub early with zero unnecessary isolations, preventing ${b.yourAverted} of ${b.baselineSecondary} secondary cases.`
-        : b.yourAverted > 0
-          ? `Prevented ${b.yourAverted} of ${b.baselineSecondary} secondary infections. Trace 2-hop upstream chains earlier to reach Gold.`
-          : `The outbreak slipped past containment. Explore Replay to inspect the true tree, then retry to isolate the upstream hub.`;
+    const isShutdown = Boolean(state.collapsedReason);
+    const summaryNote = isShutdown
+      ? `${state.collapsedReason} Always Rapid Swab [1] before isolating healthy staff.`
+      : isTut
+        ? `You've mastered the loop: 2-hop Relate Trace, Rapid Swab, and Quarantine. Ready for the real 75-person Lyon hospital ward!`
+        : b.rank === "Gold"
+          ? `Severed the transmission hub early with zero unnecessary isolations, preventing ${b.yourAverted} of ${b.baselineSecondary} secondary cases.`
+          : b.yourAverted > 0
+            ? `Prevented ${b.yourAverted} of ${b.baselineSecondary} secondary infections. Trace 2-hop upstream chains earlier to reach Gold.`
+            : `The outbreak slipped past containment. Explore Replay to inspect the true tree, then retry to isolate the upstream hub.`;
+
+    const badgeClass = isShutdown ? "rank-Uncontained" : `rank-${b.rank}`;
+    const badgeLabel = isShutdown ? "Shutdown" : b.rank;
 
     this.debriefEl.innerHTML = `
       <div class="dossier-card">
         <div class="dossier-head">
           <div class="dossier-title-wrap">
             <span class="dossier-kicker">${escapeHtml(state.mission.title)} · Debrief</span>
-            <div class="dossier-title">${isTut ? "Training Complete" : "Timeline Comparison"}</div>
+            <div class="dossier-title">${isShutdown ? "Ward Shutdown — Staffing Collapsed" : isTut ? "Training Complete" : "Timeline Comparison"}</div>
           </div>
-          <span class="rank-badge rank-${b.rank}">${b.rank}</span>
+          <span class="rank-badge ${badgeClass}">${badgeLabel}</span>
         </div>
 
         <div class="dossier-body">
-          <div class="headline-stat">
-            <div class="headline-num">${isTut ? `${b.yourAverted}/3` : `-${b.percentAverted}%`}</div>
+          <div class="headline-stat" ${isShutdown ? `style="border-left-color:var(--coral)"` : ""}>
+            <div class="headline-num" ${isShutdown ? `style="color:var(--coral)"` : ""}>${isShutdown ? "40%" : isTut ? `${b.yourAverted}/3` : `-${b.percentAverted}%`}</div>
             <div class="headline-copy">
-              <strong>${b.yourAverted} secondary infection${b.yourAverted === 1 ? "" : "s"} averted</strong>
-              <span> · ${summaryNote}${b.unnecessaryQuarantines > 0 ? ` (${b.unnecessaryQuarantines} clean isolated.)` : ""}</span>
+              <strong>${isShutdown ? "Ward staffing dropped to critical threshold" : `${b.yourAverted} secondary infection${b.yourAverted === 1 ? "" : "s"} averted`}</strong>
+              <span> · ${escapeHtml(summaryNote)}${!isShutdown && b.unnecessaryQuarantines > 0 ? ` (${b.unnecessaryQuarantines} clean isolated.)` : ""}</span>
             </div>
           </div>
 

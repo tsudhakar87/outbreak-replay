@@ -75,7 +75,7 @@ make demo        # npm install && npm run dev
 
 ### 4. Run Tests, Typecheck, Build, or Full Rebuild
 ```bash
-make test        # npx tsc --noEmit && npx vitest run (18 tests) && npm run build
+make test        # npx tsc --noEmit && npx vitest run (21 tests) && npm run build
 make rebuild     # Regenerate outbreaks, 50-run benchmark, data/ward.rl & public/ward.json
 ```
 
@@ -85,17 +85,17 @@ make rebuild     # Regenerate outbreaks, 50-run benchmark, data/ward.rl & public
 
 ![Cases modal showing Training Ward, Metro General Surge, and 5 real Lyon hospital cases](docs/screenshots/cases_menu.png)
 
-- **5 Real Lyon Ward Cases (`ob-1`–`ob-5`)** + **Synthetic Scenarios** (7-person *Training Ward* interactive guide and 32-person, 3-independent-source *Metro General · 3-Source Surge*).
-- **Bring Your Own Ward CSV (100% Local):** Click **Custom Outbreak → Upload CSV** (or click **Sample** for a ready-to-test 12-person shift file) to load your own `a,b,start,end[,role_a,role_b]` or SocioPatterns contact log directly into `@relate/relate-wasm`, seed Patient Zero, and trace chains with zero server upload.
-- **Latency-Aware 2-Hop Graph Trace:** Press `[3]` on any positive case to visualize solid Hop-1 and dashed Hop-2 time-respecting ribbons enforcing the 10-hour incubation period between hops.
-- **Interactive Cypher Explorer (Bottom-Right Drawer):** Expand `▸ Relate Cypher` to edit and run live Cypher against Relate WASM, try 4 presets (*Ward Hubs*, *2-Hop Chains*, *My Write-Back*, *50-Run Shootout*), and watch matching staff/patients light up in 3D.
-- **Zero-Backend Shareable Replay URLs & Clinical Exports:** From Debrief, click **Share Link** to copy a compact `#replay=` URL anyone can open straight into Timeline B Replay, or export **CSV**, portable **`.cypher`**, and **Evidence Lab** reports.
-- **System Health Observability (Gear Menu):** Inspect live WebGL FPS, interactive Cypher P50/P95 latency, Time-to-3D, Cache API & OPFS hit status, and worker recovery telemetry.
+- **Autonomous Relate Auto-Investigator (`⚡ Auto-Agent`):** Click **Auto-Agent** in the top-right Ward Status Strip to watch an autonomous AI investigator query `@relate/relate-wasm` live (`two_hop_temporal_chain.cypher`, `backward_trace_step.cypher`, `flat_badge_list.cypher`, `scan.cypher`, `record_quarantine.cypher`), conserve swabs until multi-case intersection, explicitly reject flat-list decoys, isolate confirmed carriers, and stream every Cypher decision into a left-docked **Agent Reasoning Feed** (click **Take Over** anytime).
+- **Single-Query 2-Hop Temporal Cypher + Live `Relate 2-Hop | Flat 1-Hop` 3D Toggle:** Pressing `[3]` runs [`queries/two_hop_temporal_chain.cypher`](queries/two_hop_temporal_chain.cypher) (a single `WITH`-pipelined Cypher query enforcing the 10-hour incubation period across hops in ~60 ms) alongside [`queries/flat_badge_list.cypher`](queries/flat_badge_list.cypher). Flip **Relate 2-Hop ↔ Flat 1-Hop** directly on the 3D ward to compare latency-aware multi-case chains against naive recency decoys.
+- **Clinical Deduction & Real Ward Staffing Stakes:** Characters have memorable clinical identities (e.g., *Nurse Juliette #1114*, *Dr. Dumas #1260*), Person Inspector timelines run live Relate `observe.cypher` with biological incubation tags (`● Viable` vs `○ <5m`), and isolating healthy staff drops **Ward Staffing -15%** each—hitting **≤ 40%** triggers a **Ward Shutdown** fail state.
+- **CCTV Rewind Contact Bridges:** Scrubbing ward CCTV into the past draws crisp floor proximity bridges linking every active `[:CONTACT]` pair on the ward floorplan.
+- **5 Real Lyon Ward Cases (`ob-1`–`ob-5`)** + **Synthetic Scenarios** (7-person *Training Ward* interactive guide and 32-person, 3-independent-source *Metro General · 3-Source Surge*) + **Bring Your Own Ward CSV** (100% local in Relate WASM).
+- **Interactive Cypher Explorer, Shareable `#replay=` Links & System Health:** Edit and run live Cypher against Relate WASM with 3D highlighting, copy reproducible `#replay=` URLs, export **CSV** / **`.cypher`** write-back scripts, and inspect live Four Golden Signals telemetry via **Settings → System Health**.
 
 ---
 
 ## Where the Data Lives & Attribution
 
 - **Persistent Relate store:** [`data/ward.rl`](data/ward.rl) (single-file Relate database built with `relate-db==1.5.0`; compact tuple-encoded browser export at [`public/ward.json`](public/ward.json), 444 KB raw / 83 KB gzip)
-- **Named Cypher queries:** [`queries/`](queries/) (12 `.cypher` files verified in CI against `data/ward.rl`)
+- **Named Cypher queries:** [`queries/`](queries/) (14 `.cypher` files verified in CI against `data/ward.rl`, including single-query [`two_hop_temporal_chain.cypher`](queries/two_hop_temporal_chain.cypher) and [`flat_badge_list.cypher`](queries/flat_badge_list.cypher))
 - **Raw sensor dataset:** `data/raw/hospital_lyon_contacts.dat` — [SocioPatterns Hospital Ward Dynamic Contact Network](https://sociopatterns.org/datasets/hospital-ward-dynamic-contact-network/) (Vanhems et al., *PLOS ONE* 2013), licensed under **CC BY-NC-SA 3.0** (full attribution in [`DATA_LICENSE`](DATA_LICENSE)). Application source code is licensed under MIT ([`LICENSE`](LICENSE)).

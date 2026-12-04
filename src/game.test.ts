@@ -458,6 +458,88 @@ describe("Live Shift Commander Engine (all 5 real missions + multi-hop + sandbox
     expect(coalesced.contactCount).toBe(2); // first 3 pings merged into 1 episode!
     expect(() => parseWardContactsCsv("")).toThrow();
   });
+
+  it("enforces Ward Staffing stakes and triggers Ward Shutdown at <= 40% when isolating healthy staff", async () => {
+    const { computeWardHealth } = await import("./game.js");
+    const ob1 = ward.outbreaks.find(o => o.id === "ob-1")!;
+    let s = initialState(ob1, ward);
+    // Give 5 beds so we can test 4 healthy-staff isolations (100% -> 85% -> 70% -> 55% -> 40% shutdown)
+    s = { ...s, budget: { ...s.budget, quarantines: 5 } };
+
+    const outcomes = computeTimelineOutcomes(ward, ob1, s.quarantined);
+    const healthyStaff = ward.people
+      .filter(p => p.role !== "PAT" && !outcomes.infectedAt.has(p.id))
+      .slice(0, 4);
+    expect(healthyStaff.length).toBe(4);
+
+    expect(computeWardHealth(s, ward).staffingPct).toBe(100);
+    s = applyQuarantine(s, ward, healthyStaff[0].id);
+    expect(computeWardHealth(s, ward).staffingPct).toBe(85);
+    expect(s.over).toBe(false);
+
+    s = applyQuarantine(s, ward, healthyStaff[1].id);
+    s = applyQuarantine(s, ward, healthyStaff[2].id);
+    expect(computeWardHealth(s, ward).staffingPct).toBe(55);
+    expect(computeWardHealth(s, ward).status).toBe("critical");
+    expect(s.over).toBe(false);
+
+    // 4th healthy staff member isolated -> 40% staffing -> Ward Shutdown!
+    s = applyQuarantine(s, ward, healthyStaff[3].id);
+    expect(computeWardHealth(s, ward).staffingPct).toBe(40);
+    expect(computeWardHealth(s, ward).status).toBe("collapsed");
+    expect(s.over).toBe(true);
+    expect(s.collapsedReason).toContain("Ward Shutdown");
+  });
+
+  it("toggles live 3D trace overlay between Relate 2-Hop Graph and Flat 1-Hop Badge List", async () => {
+    const { toggleTraceViewMode } = await import("./game.js");
+    const ob1 = ward.outbreaks.find(o => o.id === "ob-1")!;
+    let s = initialState(ob1, ward);
+    const anchor = s.mission.firstAlertPerson;
+    const graphRibbons = [{
+      kind: "backward" as const,
+      hop: 1 as const,
+      fromId: ob1.origin,
+      toId: anchor,
+      contactT: 331_500,
+      durationS: 300,
+      casesReached: 1,
+      isTopSource: true,
+    }];
+    const flatRibbons = [{
+      kind: "backward" as const,
+      hop: 1 as const,
+      fromId: 1109,
+      toId: anchor,
+      contactT: 332_000,
+      durationS: 20,
+      casesReached: 1,
+      isTopSource: true,
+    }];
+
+    s = applyTraceRibbons(s, ward, anchor, graphRibbons, dummyCypher, flatRibbons);
+    expect(s.traceOverlay?.viewMode).toBe("graph");
+    expect(s.traceOverlay?.flatRibbons?.length).toBe(1);
+    expect(s.traceOverlay?.flatTopDecoyId).toBe(1109);
+    // Single-case trace must NOT claim "Likely source" spoiler
+    expect(s.banner?.text.toLowerCase()).not.toContain("likely source");
+
+    const flatState = toggleTraceViewMode(s, "flat");
+    expect(flatState.traceOverlay?.viewMode).toBe("flat");
+    expect(flatState.banner?.text).toContain("Flat 1-Hop");
+
+    const backToGraph = toggleTraceViewMode(flatState, "graph");
+    expect(backToGraph.traceOverlay?.viewMode).toBe("graph");
+  });
+
+  it("generates deterministic memorable clinical names via personName and personLabel", async () => {
+    const { personName, personLabel } = await import("./fmt.js");
+    const p = ward.byId.get(1114)!;
+    expect(personName(p)).toBe(personName(p));
+    expect(personLabel(p)).toContain(`#${p.id}`);
+    expect(personLabel(p)).toMatch(/^(Nurse|Dr\.|Patient|Admin)\s+\S+\s+#1114$/);
+  });
 });
+
 
 

@@ -377,11 +377,91 @@ textarea:focus-visible {
 .fx-toast.positive  { border-color: var(--coral-border); background: var(--coral-bg); color: var(--coral-ink); }
 @keyframes fxToastIn { from { opacity: 0; transform: translateY(-6px); } to { opacity: 1; transform: translateY(0); } }
 
-/* Top-Right Column: Post-Shift Debrief + Selected NPC Inspector */
+/* Top-Right Column: Ward Status Strip + Post-Shift Debrief + Selected NPC Inspector */
 .hud-right-col {
   display: flex; flex-direction: column; align-items: flex-end; gap: 8px;
   min-width: 140px; flex-shrink: 0; pointer-events: none;
 }
+.hud-ward-strip {
+  display: inline-flex; align-items: center; gap: 10px;
+  padding: 5px 9px; border-radius: var(--r-sm);
+}
+.ws-stat { display: flex; flex-direction: column; gap: 0; line-height: 1.1; }
+.ws-val {
+  font-family: var(--font-mono); font-variant-numeric: tabular-nums;
+  font-size: 13px; font-weight: 700; color: var(--ink);
+}
+.ws-lbl {
+  font-family: var(--font-mono); font-size: 8.5px; font-weight: 700;
+  text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted);
+}
+.ws-sep { width: 1px; height: 22px; background: var(--border-subtle); }
+.agent-btn {
+  display: inline-flex; align-items: center; gap: 5px;
+  padding: 5px 9px; border-radius: var(--r-xs);
+  background: var(--cyan-bg); border: 1.5px solid var(--cyan-border);
+  color: var(--cyan-ink); font-family: var(--font-display); font-size: 11px; font-weight: 700;
+  cursor: pointer; white-space: nowrap; box-shadow: var(--elev-1);
+  transition: background 0.12s, border-color 0.12s, color 0.12s;
+}
+.agent-btn:hover { background: #d6edf2; border-color: var(--cyan); }
+.agent-btn.active {
+  background: var(--ink); border-color: var(--ink); color: var(--ink-inverse);
+}
+
+/* Left-Docked Autonomous Relate Agent Reasoning Feed */
+.hud-agent-feed {
+  position: absolute; left: 16px; top: 88px; z-index: 19;
+  width: 312px; max-width: calc(100vw - 32px);
+  border-radius: var(--r-sm); padding: 10px 11px;
+  display: none; flex-direction: column; gap: 7px;
+}
+.hud-agent-feed.open { display: flex; }
+.af-head {
+  display: flex; align-items: center; justify-content: space-between; gap: 6px;
+  padding-bottom: 6px; border-bottom: 1px solid var(--border-subtle);
+}
+.af-title {
+  font-family: var(--font-mono); font-size: 10px; font-weight: 700;
+  letter-spacing: 0.06em; text-transform: uppercase; color: var(--cyan-ink);
+  display: inline-flex; align-items: center; gap: 5px;
+}
+.af-list {
+  display: flex; flex-direction: column; gap: 5px; max-height: 220px; overflow-y: auto;
+}
+.af-step {
+  background: var(--surface-hi); border: 1px solid var(--border-subtle);
+  border-left: 3px solid var(--cyan); border-radius: var(--r-xs);
+  padding: 6px 8px; display: flex; flex-direction: column; gap: 2px;
+}
+.af-step.tone-alert { border-left-color: var(--gold); background: var(--gold-bg); }
+.af-step.tone-success { border-left-color: var(--mint); background: var(--mint-bg); }
+.af-step-meta {
+  display: flex; align-items: center; justify-content: space-between; gap: 6px;
+  font-family: var(--font-mono); font-size: 9px; font-weight: 700; color: var(--muted);
+}
+.af-step-msg { font-size: 11px; line-height: 1.35; color: var(--ink); font-weight: 600; }
+
+/* Live 3D Trace Mode Segmented Toggle (Relate 2-Hop vs Flat 1-Hop) */
+.trace-mode-seg {
+  display: inline-flex; background: var(--surface-deep);
+  border: 1px solid var(--border); border-radius: var(--r-xs); padding: 1px; gap: 2px;
+}
+.trace-mode-btn {
+  background: transparent; border: none; border-radius: var(--r-xs);
+  padding: 2px 7px; font-family: var(--font-mono); font-size: 9.5px; font-weight: 700;
+  color: var(--muted); cursor: pointer; white-space: nowrap;
+}
+.trace-mode-btn:hover { color: var(--ink); }
+.trace-mode-btn.active { background: var(--ink); color: var(--ink-inverse); }
+.trace-mode-btn.active-flat { background: #8f5a08; color: #fff; }
+
+.pcard-c-bio {
+  font-family: var(--font-mono); font-size: 9px; font-weight: 700;
+  padding: 1px 4px; border-radius: var(--r-xs); margin-left: 4px;
+}
+.pcard-c-bio.viable { background: var(--gold-bg); color: var(--gold-ink); border: 1px solid var(--gold-border); }
+.pcard-c-bio.recent { background: var(--surface-deep); color: var(--muted); border: 1px solid var(--border-subtle); }
 .metric { display: flex; flex-direction: column; gap: 1px; }
 .metric-val {
   font-size: 19px; font-weight: 700; font-family: var(--font-mono);
@@ -462,9 +542,9 @@ textarea:focus-visible {
 .dock-ticker {
   background: var(--surface); border: 1.5px solid var(--border); border-bottom: none;
   border-radius: var(--r-sm) var(--r-sm) 0 0;
-  padding: 5px 12px 5px; font-size: 11.5px; font-weight: 600;
-  max-width: min(640px, calc(100vw - 32px)); white-space: normal; text-align: center; line-height: 1.3;
-  display: flex; align-items: center; justify-content: center; flex-wrap: wrap; gap: 6px;
+  padding: 5px 10px 5px; font-size: 11px; font-weight: 600;
+  max-width: min(368px, calc(100vw - 32px)); white-space: normal; text-align: center; line-height: 1.3;
+  display: flex; align-items: center; justify-content: center; flex-wrap: wrap; gap: 5px;
   color: var(--ink);
 }
 .dock-ticker .tk-msg { display: inline-flex; align-items: center; gap: 6px; }
@@ -945,9 +1025,16 @@ textarea:focus-visible {
   .speed-seg-btn { padding: 3px 6px; font-size: 10.5px; }
   .cctv-clock-wrap { padding-left: 0; border-left: none; }
   .cctv-clock { font-size: 12px; }
-  .hud-right-col { order: 2; }
+  .hud-right-col { order: 2; min-width: auto; }
+  .hud-ward-strip { gap: 6px; padding: 4px 7px; }
+  .ws-val { font-size: 11.5px; }
+  .ws-lbl { font-size: 7.5px; }
+  .agent-btn { padding: 4px 7px; font-size: 10px; }
+  .hud-agent-feed { left: 10px; top: auto; bottom: 132px; width: calc(100vw - 20px); max-height: 170px; }
+  .af-list { max-height: 115px; }
   .hud-person-card { width: min(264px, calc(100vw - 20px)); }
   .hud-dock-wrap { bottom: 8px; }
+  .dock-ticker { flex-wrap: wrap; justify-content: center; }
   .action-card { width: 96px; height: 96px; padding: 7px 6px; }
   .card-title { font-size: 10.5px; }
   .hud-cypher { display: none; }
