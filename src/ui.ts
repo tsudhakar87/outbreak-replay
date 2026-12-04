@@ -36,6 +36,7 @@ const ICO = {
   chevD:   `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>`,
   pulse:   `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>`,
   link:    `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>`,
+  info:    `<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></svg>`,
   gear:    `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>`,
 };
 
@@ -1101,7 +1102,7 @@ export function renderMissionSelect(
 
       <div class="ms-section-label">
         <span>Lyon Geriatric Ward · 75 People</span>
-        <span class="ms-section-tag">Real Data</span>
+        <button class="ms-data-btn" id="ms-dataset-btn" type="button" aria-expanded="false" aria-controls="ms-dataset-tooltip">${ICO.info}<span>Dataset &amp; Citation</span></button>
       </div>
 
       <div class="ms-grid" id="ms-grid"></div>
@@ -1111,13 +1112,106 @@ export function renderMissionSelect(
         <button class="ms-extra-btn" id="ms-evidence-btn">${ICO.chart}<span>Evidence Lab</span></button>
       </div>
     </div>
+
+    <div class="dataset-tooltip" id="ms-dataset-tooltip" role="tooltip">
+      <div class="dt-head">
+        <span class="dt-kicker">Real Hospital Sensor Dataset</span>
+        <span class="dt-license">CC BY-NC-SA 3.0</span>
+      </div>
+      <div class="dt-title">SocioPatterns Lyon Geriatric Ward Contact Network</div>
+      <div class="dt-stats">
+        75 participants (29 patients · 27 nurses · 11 doctors · 8 admins)<br/>
+        32,424 proximity pings (20 s intervals) → 14,037 [:CONTACT] edges over 96 h stored in data/ward.rl
+      </div>
+      <div class="dt-cite">
+        <strong>Citation:</strong> Vanhems P, Barrat A, Cattuto C, Pinton J-F, Khanafer N, et al. (2013).
+        <em>Estimating Potential Infection Transmission Routes in Hospital Wards Using Wearable Proximity Sensors.</em>
+        PLoS ONE 8(9): e73970.
+      </div>
+      <div class="dt-links">
+        <a href="https://doi.org/10.1371/journal.pone.0073970" target="_blank" rel="noopener noreferrer">doi:10.1371/journal.pone.0073970 ↗</a>
+        <a href="https://sociopatterns.org/datasets/hospital-ward-dynamic-contact-network/" target="_blank" rel="noopener noreferrer">SocioPatterns ↗</a>
+      </div>
+    </div>
   `;
 
+  const panelEl = container.querySelector<HTMLElement>(".ms-panel")!;
+  const dataBtn = container.querySelector<HTMLButtonElement>("#ms-dataset-btn")!;
+  const dataTip = container.querySelector<HTMLElement>("#ms-dataset-tooltip")!;
+  let tipPinned = false;
+  let hideTimer: number | null = null;
+
+  const positionTooltip = () => {
+    const btnRect = dataBtn.getBoundingClientRect();
+    const panelRect = panelEl.getBoundingClientRect();
+    const tipRect = dataTip.getBoundingClientRect();
+    const tipW = tipRect.width || 344;
+    const tipH = tipRect.height || 190;
+    const pad = 12;
+
+    if (window.innerWidth >= panelRect.right + tipW + pad * 2) {
+      dataTip.style.left = `${Math.round(panelRect.right + 12)}px`;
+      const top = Math.max(pad, Math.min(window.innerHeight - tipH - pad, btnRect.top - 16));
+      dataTip.style.top = `${Math.round(top)}px`;
+    } else {
+      const left = Math.max(pad, Math.min(window.innerWidth - tipW - pad, btnRect.right - tipW));
+      const below = btnRect.bottom + 8;
+      const top = below + tipH <= window.innerHeight - pad ? below : Math.max(pad, btnRect.top - tipH - 8);
+      dataTip.style.left = `${Math.round(left)}px`;
+      dataTip.style.top = `${Math.round(top)}px`;
+    }
+  };
+
+  const openTip = () => {
+    if (hideTimer !== null) { window.clearTimeout(hideTimer); hideTimer = null; }
+    dataTip.classList.add("open");
+    dataBtn.classList.add("open");
+    dataBtn.setAttribute("aria-expanded", "true");
+    positionTooltip();
+  };
+
+  const closeTip = (force = false) => {
+    if (tipPinned && !force) return;
+    tipPinned = false;
+    dataTip.classList.remove("open");
+    dataBtn.classList.remove("open");
+    dataBtn.setAttribute("aria-expanded", "false");
+  };
+
+  const scheduleClose = () => {
+    if (tipPinned) return;
+    if (hideTimer !== null) window.clearTimeout(hideTimer);
+    hideTimer = window.setTimeout(() => closeTip(false), 180);
+  };
+
+  dataBtn.addEventListener("mouseenter", openTip);
+  dataBtn.addEventListener("focus", openTip);
+  dataBtn.addEventListener("mouseleave", scheduleClose);
+  dataBtn.addEventListener("blur", scheduleClose);
+  dataTip.addEventListener("mouseenter", openTip);
+  dataTip.addEventListener("mouseleave", scheduleClose);
+  dataBtn.addEventListener("click", (e) => {
+    e.stopPropagation();
+    if (tipPinned) {
+      closeTip(true);
+    } else {
+      tipPinned = true;
+      openTip();
+    }
+  });
+  container.addEventListener("click", (e) => {
+    if (!dataTip.contains(e.target as Node) && !dataBtn.contains(e.target as Node)) {
+      closeTip(true);
+    }
+  });
+
   container.querySelector("#ms-tut-btn")!.addEventListener("click", () => {
+    closeTip(true);
     container.style.display = "none";
     handlers.onStartTutorial();
   });
   container.querySelector("#ms-mega-btn")!.addEventListener("click", () => {
+    closeTip(true);
     container.style.display = "none";
     handlers.onStartMega();
   });
@@ -1140,6 +1234,7 @@ export function renderMissionSelect(
       </div>
     `;
     btn.addEventListener("click", () => {
+      closeTip(true);
       container.style.display = "none";
       handlers.onPick(m.id);
     });
@@ -1147,10 +1242,12 @@ export function renderMissionSelect(
   }
 
   container.querySelector("#ms-sandbox-btn")!.addEventListener("click", () => {
+    closeTip(true);
     container.style.display = "none";
     handlers.onOpenSandbox();
   });
   container.querySelector("#ms-evidence-btn")!.addEventListener("click", () => {
+    closeTip(true);
     handlers.onOpenEvidence();
   });
 }
