@@ -279,7 +279,7 @@ describe("Live Shift Commander Engine (all 5 real missions + multi-hop + sandbox
 
     let s = initialState(megaWard.outbreaks[0], megaWard);
     expect(s.speed).toBe(DEFAULT_SPEED);
-    expect(s.speed).toBe(480);
+    expect(s.speed).toBe(360);
 
     // Advance to Wave 1 first alert (D1 10:15)
     s = advanceClock(s, megaWard, s.mission.firstAlertT - s.liveT + 10);
@@ -327,5 +327,69 @@ describe("Live Shift Commander Engine (all 5 real missions + multi-hop + sandbox
     expect(s.over).toBe(true);
     const bench = evaluateBenchmark(s, megaWard);
     expect(bench.rank).toBe("Gold");
+  });
+
+  it("protects healthy isolated recipients and preserves past averted outcomes when releasing late", async () => {
+    const { buildInvestigationCypher, releaseQuarantine } = await import("./game.js");
+    const ob1 = ward.outbreaks.find(o => o.id === "ob-1")!;
+    const obEdges = [...(ward.truth.get("ob-1")?.values() ?? [])];
+
+    // 1. Pre-isolating every future recipient BEFORE they get exposed protects all of them!
+    const preIsolated = new Map<number, number>();
+    for (const e of obEdges) preIsolated.set(e.to, 0);
+    const protectedOut = computeTimelineOutcomes(ward, ob1, preIsolated);
+    expect(protectedOut.activeEdges.length).toBe(0);
+    expect(protectedOut.avertedEdges.length).toBe(obEdges.length);
+
+    // 2. Isolating the source (#1114), advancing past blocked edges, and releasing late NEVER rewrites history
+    let s = initialState(ob1, ward);
+    s = advanceClock(s, ward, s.mission.firstAlertT - s.liveT + 10);
+    s = applyQuarantine(s, ward, ob1.origin);
+    s = { ...s, paused: false };
+    // Advance close to end of shift (after all scheduled transmissions of ob-1)
+    const lastEdgeT = Math.max(...obEdges.map(e => e.t));
+    s = advanceClock(s, ward, Math.max(60, lastEdgeT - s.liveT + 60));
+    const beforeRelease = computeTimelineOutcomes(ward, ob1, s.quarantined, s.quarantineLog);
+    expect(beforeRelease.avertedEdges.length).toBe(11);
+
+    // Release the source AFTER those contacts passed -> history must stay 11 averted!
+    s = releaseQuarantine(s, ward, ob1.origin);
+    expect(s.quarantined.has(ob1.origin)).toBe(false);
+    const afterRelease = computeTimelineOutcomes(ward, ob1, s.quarantined, s.quarantineLog);
+    expect(afterRelease.avertedEdges.length).toBe(11);
+    const bench = evaluateBenchmark(s, ward);
+    expect(bench.yourAverted).toBe(11);
+    expect(bench.yourQuarantined).toBe(1);
+
+    // 3. Exportable portable Cypher write-back captures the investigation & release timestamp
+    const cypher = buildInvestigationCypher(s);
+    expect(cypher).toContain(`CREATE (inv:Investigation {id: "${s.investigationId}"`);
+    expect(cypher).toContain(`:QUARANTINED {at:`);
+    expect(cypher).toContain(`released_at:`);
+  });
+
+  it("stores equal-rules PolicyRuns (with swabs & origin_found) in public/ward.json", () => {
+    expect(ward.policyRuns.length).toBe(150);
+    const byPol = (p: string) => ward.policyRuns.filter(r => r.policy === p);
+    const direct = byPol("direct");
+    const graph  = byPol("graph");
+    expect(direct.length).toBe(50);
+    expect(graph.length).toBe(50);
+
+    const avg = (arr: number[]) => arr.reduce((a, b) => a + b, 0) / arr.length;
+    const directSwabs = avg(direct.map(r => r.swabs ?? 0));
+    const graphSwabs  = avg(graph.map(r => r.swabs ?? 0));
+    const directOrig  = avg(direct.map(r => r.origin_found ?? 0));
+    const graphOrig   = avg(graph.map(r => r.origin_found ?? 0));
+    const directAv    = avg(direct.map(r => r.averted));
+    const graphAv     = avg(graph.map(r => r.averted));
+
+    // Both policies use swabs under identical caps (<= 8 swabs, <= 4 beds)
+    expect(directSwabs).toBeGreaterThan(4);
+    expect(directSwabs).toBeLessThanOrEqual(8);
+    expect(graphSwabs).toBeLessThanOrEqual(8);
+    // Under strictly equal rules, time-respecting graph tracing wins on both source-finding and averted cases
+    expect(graphOrig).toBeGreaterThan(directOrig);
+    expect(graphAv).toBeGreaterThan(directAv);
   });
 });

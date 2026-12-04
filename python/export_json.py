@@ -58,11 +58,13 @@ infected = [
 
 policy_runs = [
     {"seed": r["seed"], "origin": r["origin"], "t0": r["t0"], "policy": r["policy"],
-     "infected": r["infected"], "quarantined": r["quarantined"], "averted": r["averted"]}
+     "infected": r["infected"], "quarantined": r["quarantined"], "averted": r["averted"],
+     "swabs": r["swabs"], "origin_found": r["origin_found"]}
     for r in db.execute(
         "MATCH (r:PolicyRun) "
         "RETURN r.seed AS seed, r.origin AS origin, r.t0 AS t0, r.policy AS policy, "
-        "r.infected AS infected, r.quarantined AS quarantined, r.averted AS averted "
+        "r.infected AS infected, r.quarantined AS quarantined, r.averted AS averted, "
+        "r.swabs AS swabs, r.origin_found AS origin_found "
         "ORDER BY r.seed, r.policy"
     )
 ]

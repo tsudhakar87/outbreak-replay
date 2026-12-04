@@ -44,6 +44,8 @@ export interface PolicyRun {
   infected: number;
   quarantined: number;
   averted: number;
+  swabs?: number;
+  origin_found?: number;
 }
 
 export interface PolicyShootoutRow {
@@ -52,8 +54,17 @@ export interface PolicyShootoutRow {
   avg_infected: number;
   avg_averted: number;
   avg_quarantined: number;
+  avg_swabs: number;
+  origin_found_rate: number;
   total_averted: number;
   total_quarantined: number;
+}
+
+export interface QuarantineInterval {
+  personId: number;
+  start: number;
+  /** null while still isolated; set to release timestamp when released so history is preserved */
+  end: number | null;
 }
 
 /** Pre-built derived data for fast in-memory access (layout, status checks). */
@@ -184,8 +195,10 @@ export interface GameState {
   feverAlerts: Map<number, number>;
   /** People explicitly swabbed by the player (id → latest SwabRecord) */
   swabbed: Map<number, SwabRecord>;
-  /** People quarantined by the player (id → quarantinedAtT) */
+  /** People currently quarantined by the player (id → quarantinedAtT) */
   quarantined: Map<number, number>;
+  /** Full history of isolation intervals so releasing someone never rewrites past averted outcomes */
+  quarantineLog: QuarantineInterval[];
   /** Active Relate Graph Trace overlay (multi-hop golden backward + coral forward ribbons) */
   traceOverlay: TraceOverlay | null;
   /** Person ids highlighted in electric cyan from an interactive Cypher Explorer query */

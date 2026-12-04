@@ -83,7 +83,7 @@ export class OverlayLayer {
     activePairs: LiveContactPair[],
     force = false,
   ): void {
-    const outcomes = computeTimelineOutcomes(ward, state.outbreak, state.quarantined);
+    const outcomes = computeTimelineOutcomes(ward, state.outbreak, state.quarantined, state.quarantineLog);
 
     // 1. Always refresh lightweight live-contact floor halos
     disposeGroup(this.contactGroup);

@@ -70,8 +70,15 @@ async function loadWard(json: WardJson) {
     cypher(
       `UNWIND $rows AS r
        CREATE (:PolicyRun {seed: r.seed, origin: r.origin, t0: r.t0, policy: r.policy,
-                           infected: r.infected, quarantined: r.quarantined, averted: r.averted})`,
-      { rows: json.policyRuns }
+                           infected: r.infected, quarantined: r.quarantined, averted: r.averted,
+                           swabs: r.swabs, origin_found: r.origin_found})`,
+      {
+        rows: json.policyRuns.map(r => ({
+          ...r,
+          swabs: r.swabs ?? 0,
+          origin_found: r.origin_found ?? 0,
+        })),
+      }
     );
 
   const counts = cypher(
@@ -197,6 +204,8 @@ const QUERIES = {
            avg(r.infected)    AS avg_infected,
            avg(r.averted)     AS avg_averted,
            avg(r.quarantined) AS avg_quarantined,
+           avg(r.swabs)       AS avg_swabs,
+           avg(r.origin_found) AS origin_found_rate,
            sum(r.averted)     AS total_averted,
            sum(r.quarantined) AS total_quarantined
     ORDER BY avg_infected DESC`,

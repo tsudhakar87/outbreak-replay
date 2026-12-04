@@ -34,5 +34,5 @@ jobs:
 
       - name: Verify named Relate Cypher queries against data/ward.rl
         run: |
-          pip install relate-db
+          pip install -r requirements.txt
           make verify-queries

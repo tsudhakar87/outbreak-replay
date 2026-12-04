@@ -103,6 +103,7 @@ export class GameHUD {
   onClearQuery3D:  (() => void) | null = null;
   onReleaseQuarantine: ((personId: number) => void) | null = null;
   onDismissDayHandoff: (() => void) | null = null;
+  onExportCypher: (() => void) | null = null;
 
   private hudEl: HTMLElement;
   private debriefEl: HTMLElement;
@@ -836,7 +837,8 @@ ORDER BY total_s DESC LIMIT 6</textarea>
           ${isTut ? "" : `
           <div class="debrief-btns">
             <button class="dbtn" id="db-csv">${ICO.csv}Export CSV</button>
-            <button class="dbtn" id="db-evidence">${ICO.chart}Evidence Lab (50 Runs)</button>
+            <button class="dbtn" id="db-cypher">${ICO.code}Export .cypher</button>
+            <button class="dbtn" id="db-evidence">${ICO.chart}Evidence Lab</button>
           </div>`}
           <div class="debrief-btns">
             <button class="dbtn" id="db-replay">Explore Replay</button>
@@ -849,6 +851,7 @@ ORDER BY total_s DESC LIMIT 6</textarea>
 
     this.debriefEl.classList.add("open");
     this.debriefEl.querySelector("#db-csv")?.addEventListener("click", () => this.onExportCsv?.());
+    this.debriefEl.querySelector("#db-cypher")?.addEventListener("click", () => this.onExportCypher?.());
     this.debriefEl.querySelector("#db-evidence")?.addEventListener("click", () => this.onOpenEvidence?.());
     this.debriefEl.querySelector("#db-replay")!.addEventListener("click", () => {
       this.debriefEl.classList.remove("open");
@@ -885,7 +888,7 @@ export function renderMissionSelect(
       <div class="ms-header">
         <div class="ms-title">OUTBREAK <span>REPLAY</span></div>
         <div class="ms-sub">
-          75 real staff &amp; patients, 14,037 contact episodes across 4 days — running locally in your browser via <strong>@relate/relate-wasm</strong>.
+          Trace time-ordered contact chains, swab suspects, and quarantine super-spreaders — powered in-browser by <strong>@relate/relate-wasm</strong>.
         </div>
       </div>
 
@@ -893,7 +896,7 @@ export function renderMissionSelect(
         <div class="mb-left">
           <div class="mb-title">
             <span>Training Ward · Interactive Tutorial</span>
-            <span class="tut-start-pill">Start Here</span>
+            <span class="tut-start-pill">Synthetic</span>
           </div>
         </div>
         <div class="mb-meta" style="color:var(--mint)">
@@ -905,7 +908,7 @@ export function renderMissionSelect(
         <div class="mb-left">
           <div class="mb-title">
             <span>Metro General · 3-Source Surge</span>
-            <span class="diff-pill diff-Hard">3 Sources</span>
+            <span class="diff-pill diff-Hard">Synthetic · 3 Sources</span>
           </div>
         </div>
         <div class="mb-meta" style="color:var(--gold)">
@@ -940,7 +943,7 @@ export function renderMissionSelect(
       <div class="mb-left">
         <div class="mb-title">
           <span>${m.title}</span>
-          <span class="diff-pill diff-${m.difficulty}">${m.difficulty}</span>
+          <span class="diff-pill diff-${m.difficulty}">Real Data · ${m.difficulty}</span>
         </div>
       </div>
       <div class="mb-meta">
@@ -977,16 +980,16 @@ export function renderEvidenceModal(
   const direct = byPol.get("direct");
   const graph  = byPol.get("graph");
 
-  const maxAvg = Math.max(1, none?.avg_infected ?? 16);
-  const effDirect = direct && direct.avg_quarantined > 0 ? direct.avg_averted / direct.avg_quarantined : 0;
-  const effGraph  = graph && graph.avg_quarantined > 0 ? graph.avg_averted / graph.avg_quarantined : 0;
-  const gainRatio = effDirect > 0 ? effGraph / effDirect : 1;
+  const directSrcPct = Math.round((direct?.origin_found_rate ?? 0) * 100);
+  const graphSrcPct  = Math.round((graph?.origin_found_rate ?? 0) * 100);
+  const srcRatio = directSrcPct > 0 ? graphSrcPct / directSrcPct : 1;
+  const extraAverted = (graph?.avg_averted ?? 0) - (direct?.avg_averted ?? 0);
 
   container.innerHTML = `
     <div class="dossier-card">
       <div class="dossier-head">
         <div class="dossier-title-wrap">
-          <span class="dossier-kicker">50 Real-Ward Outbreaks · Relate WASM (${elapsedMs.toFixed(1)} ms)</span>
+          <span class="dossier-kicker">50 Real Lyon Outbreaks · Equal Rules (4 Beds · 8 Swabs · 10m Lag) · ${elapsedMs.toFixed(1)} ms</span>
           <div class="dossier-title">Policy Shootout Report</div>
         </div>
         <button class="mini-btn" id="ev-close" style="padding:5px 8px">${ICO.close}Close</button>
@@ -994,21 +997,22 @@ export function renderEvidenceModal(
 
       <div class="dossier-body">
         <div class="headline-stat">
-          <div class="headline-num">${gainRatio.toFixed(1)}×</div>
+          <div class="headline-num">${graphSrcPct}%</div>
           <div class="headline-copy">
-            <strong>more infections averted per isolation</strong>
-            <span>than flat 1-hop badge lists — preventing <strong>${graph?.total_averted ?? 0}</strong> total cases across 50 runs using 32% fewer isolations.</span>
+            <strong>Patient Zero source-finding rate (${srcRatio.toFixed(2)}× vs ${directSrcPct}% flat badge list)</strong>
+            <span>Under identical budgets (4 beds, 8 swabs, 10 min lag), time-respecting multi-case graph tracing averts <strong>+${extraAverted.toFixed(2)}</strong> extra infections per outbreak (${graph?.total_averted ?? 0} vs ${direct?.total_averted ?? 0} total).</span>
           </div>
         </div>
 
         <table class="dossier-table">
           <thead>
             <tr>
-              <th>Policy (50 seeds each)</th>
-              <th class="num">Avg Cases</th>
+              <th>Policy (50 seeds · identical rules)</th>
+              <th class="num">Cases</th>
               <th class="num">Averted</th>
-              <th class="num">Isolated</th>
-              <th class="num">Averted / Iso</th>
+              <th class="num">Iso</th>
+              <th class="num">Swabs</th>
+              <th class="num">Origin Found</th>
             </tr>
           </thead>
           <tbody>
@@ -1017,21 +1021,24 @@ export function renderEvidenceModal(
               <td class="num" style="color:var(--coral)">${none ? none.avg_infected.toFixed(2) : "—"}</td>
               <td class="num">0.00</td>
               <td class="num">0.00</td>
-              <td class="num">—</td>
+              <td class="num">0.00</td>
+              <td class="num">0%</td>
             </tr>
             <tr>
-              <td>Direct-Only Badge List (1-hop)</td>
+              <td>Flat 1-Hop Badge List</td>
               <td class="num" style="color:var(--amber)">${direct ? direct.avg_infected.toFixed(2) : "—"}</td>
               <td class="num">${direct ? direct.avg_averted.toFixed(2) : "—"}</td>
               <td class="num">${direct ? direct.avg_quarantined.toFixed(2) : "—"}</td>
-              <td class="num">${effDirect.toFixed(2)}<span class="mini-gauge"><span class="mini-gauge-fill fill-direct" style="width:${Math.round(((direct?.avg_infected ?? 0) / maxAvg) * 100)}%"></span></span></td>
+              <td class="num">${direct ? (direct.avg_swabs ?? 0).toFixed(2) : "—"}</td>
+              <td class="num">${directSrcPct}%</td>
             </tr>
             <tr class="row-best">
-              <td>Time-Respecting 2-Hop Graph</td>
+              <td>Time-Respecting Graph Trace</td>
               <td class="num" style="color:var(--mint)">${graph ? graph.avg_infected.toFixed(2) : "—"}</td>
               <td class="num" style="color:var(--mint)">${graph ? graph.avg_averted.toFixed(2) : "—"}</td>
               <td class="num">${graph ? graph.avg_quarantined.toFixed(2) : "—"}</td>
-              <td class="num" style="color:var(--mint)">${effGraph.toFixed(2)}<span class="mini-gauge"><span class="mini-gauge-fill fill-yours" style="width:${Math.round(((graph?.avg_infected ?? 0) / maxAvg) * 100)}%"></span></span></td>
+              <td class="num">${graph ? (graph.avg_swabs ?? 0).toFixed(2) : "—"}</td>
+              <td class="num" style="color:var(--mint)">${graphSrcPct}%</td>
             </tr>
           </tbody>
         </table>

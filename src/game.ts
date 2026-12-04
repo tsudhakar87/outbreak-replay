@@ -17,6 +17,7 @@ import type {
   MissionMeta,
   Outbreak,
   PolicyBenchmark,
+  QuarantineInterval,
   SwabStatus,
   TimelineOutcomes,
   TraceRibbon,
@@ -32,8 +33,8 @@ export const LATENT_S = 36_000;   // 10 h incubation before contagious
 export const TOTAL_S  = 347_640;  // dataset end timestamp
 
 export const SPEEDS = [
-  { label: "1x", secsPerRealSec: 120 },
-  { label: "4x", secsPerRealSec: 480 },
+  { label: "1x", secsPerRealSec: 90 },
+  { label: "4x", secsPerRealSec: 360 },
 ] as const;
 
 export const DEFAULT_SPEED = SPEEDS[1].secsPerRealSec;
@@ -299,6 +300,7 @@ export function initialState(outbreak: Outbreak, ward: Ward): GameState {
     feverAlerts: new Map(),
     swabbed: new Map(),
     quarantined: new Map(),
+    quarantineLog: [],
     traceOverlay: null,
     queryHighlights: new Set(),
     poppedAverted: new Set(),
@@ -324,10 +326,30 @@ export function edgeKey(e: InfectedEdge): string {
   return `${e.from}-${e.to}`;
 }
 
+/** True if personId was inside Isolation at timestamp t (using full interval history when provided). */
+export function isIsolatedAt(
+  personId: number,
+  t: number,
+  quarantined: Map<number, number>,
+  quarantineLog?: QuarantineInterval[],
+): boolean {
+  if (quarantineLog !== undefined) {
+    for (const iv of quarantineLog) {
+      if (iv.personId === personId && iv.start <= t && (iv.end === null || t < iv.end)) {
+        return true;
+      }
+    }
+    return false;
+  }
+  const qTime = quarantined.get(personId);
+  return qTime !== undefined && qTime <= t;
+}
+
 export function computeTimelineOutcomes(
   ward: Ward,
   outbreak: Outbreak,
   quarantined: Map<number, number>,
+  quarantineLog?: QuarantineInterval[],
 ): TimelineOutcomes {
   const obEdges = [...(ward.truth.get(outbreak.id)?.values() ?? [])].sort((a, b) => a.t - b.t);
   const infectedAt = new Map<number, number>([[outbreak.origin, outbreak.t0]]);
@@ -340,10 +362,11 @@ export function computeTimelineOutcomes(
 
   for (const edge of obEdges) {
     const infectorTime = infectedAt.get(edge.from);
-    const qTime = quarantined.get(edge.from);
-    const infectorBlocked = infectorTime === undefined || (qTime !== undefined && qTime <= edge.t);
+    const infectorIsolated = isIsolatedAt(edge.from, edge.t, quarantined, quarantineLog);
+    const recipientIsolated = isIsolatedAt(edge.to, edge.t, quarantined, quarantineLog);
+    const edgeBlocked = infectorTime === undefined || infectorIsolated || recipientIsolated;
 
-    if (infectorBlocked) {
+    if (edgeBlocked) {
       avertedEdges.push(edge);
       avertedPeople.add(edge.to);
     } else {
@@ -435,10 +458,10 @@ export function knownPositives(state: GameState): Map<number, number> {
 
 /** True when player's quarantines have blocked every remaining future transmission & alert. */
 export function isOutbreakContained(state: GameState, ward: Ward): boolean {
-  if (state.over || state.quarantined.size === 0) return false;
-  const { mission, outbreak, liveT, quarantined, detected, swabbed } = state;
+  if (state.over || state.quarantineLog.length === 0) return false;
+  const { mission, outbreak, liveT, quarantined, quarantineLog, detected, swabbed } = state;
   if (!detected.has(mission.firstAlertPerson) && mission.firstAlertT > liveT) return false;
-  const outcomes = computeTimelineOutcomes(ward, outbreak, quarantined);
+  const outcomes = computeTimelineOutcomes(ward, outbreak, quarantined, quarantineLog);
   for (const e of outcomes.activeEdges) {
     if (e.t > liveT) return false;
     if (
@@ -486,8 +509,8 @@ export function scheduledFeverScares(
 }
 
 export function nextEventTime(state: GameState, ward: Ward): number {
-  const { mission, outbreak, liveT, quarantined, detected, swabbed, feverAlerts, poppedAverted } = state;
-  const outcomes = computeTimelineOutcomes(ward, outbreak, quarantined);
+  const { mission, outbreak, liveT, quarantined, quarantineLog, detected, swabbed, feverAlerts, poppedAverted } = state;
+  const outcomes = computeTimelineOutcomes(ward, outbreak, quarantined, quarantineLog);
   let nextT = mission.endT;
 
   if (!detected.has(mission.firstAlertPerson) && mission.firstAlertT > liveT) {
@@ -556,7 +579,7 @@ export function advanceClock(
   const { mission, outbreak } = state;
   const wasFollowingLive = Math.abs(state.viewT - state.liveT) < 5;
   const targetT = Math.min(mission.endT, state.liveT + deltaSimS);
-  const outcomes = computeTimelineOutcomes(ward, outbreak, state.quarantined);
+  const outcomes = computeTimelineOutcomes(ward, outbreak, state.quarantined, state.quarantineLog);
 
   let nextLiveT = targetT;
   let paused: boolean = state.paused;
@@ -772,7 +795,7 @@ export function applySwab(
       },
     };
   }
-  const outcomes = computeTimelineOutcomes(ward, state.outbreak, state.quarantined);
+  const outcomes = computeTimelineOutcomes(ward, state.outbreak, state.quarantined, state.quarantineLog);
   const actualInfAt = outcomes.infectedAt.has(personId)
     ? (infectedAtFromDb ?? outcomes.infectedAt.get(personId)!)
     : null;
@@ -865,6 +888,10 @@ export function applyQuarantine(
 
   const quarantined = new Map(state.quarantined);
   quarantined.set(personId, state.liveT);
+  const quarantineLog: QuarantineInterval[] = [
+    ...state.quarantineLog,
+    { personId, start: state.liveT, end: null },
+  ];
 
   let feverAlerts = state.feverAlerts;
   if (feverAlerts.has(personId)) {
@@ -891,6 +918,7 @@ export function applyQuarantine(
     ...state,
     budget: { ...state.budget, quarantines: state.budget.quarantines - 1 },
     quarantined,
+    quarantineLog,
     feverAlerts,
     activeTool: null,
     traceOverlay: clearTrace ? null : state.traceOverlay,
@@ -913,11 +941,20 @@ export function releaseQuarantine(
   if (state.over || !state.quarantined.has(personId)) return state;
   const quarantined = new Map(state.quarantined);
   quarantined.delete(personId);
+
+  // Close the active isolation interval at state.liveT so past blocked transmissions stay preserved!
+  const quarantineLog = state.quarantineLog.map(iv =>
+    iv.personId === personId && iv.end === null
+      ? { ...iv, end: state.liveT }
+      : iv,
+  );
+
   const p = ward.byId.get(personId)!;
   return {
     ...state,
     budget: { ...state.budget, quarantines: state.budget.quarantines + 1 },
     quarantined,
+    quarantineLog,
     banner: {
       text: `Released ${ROLE_LABEL[p.role]} #${p.id} from Isolation — quarantine bed freed (+1).`,
       tone: "info",
@@ -930,6 +967,37 @@ export function releaseQuarantine(
       message: `Released ${ROLE_LABEL[p.role]} #${p.id} — bed freed`,
     }),
   };
+}
+
+/** Generate a portable Relate Cypher write-back script to replay this investigation into data/ward.rl. */
+export function buildInvestigationCypher(state: GameState): string {
+  const lines: string[] = [
+    `// Outbreak Replay — Portable Relate Investigation Write-Back`,
+    `// Apply to your local graph with: relate query --database data/ward.rl -f ${state.investigationId}.cypher`,
+    `CREATE (inv:Investigation {id: "${state.investigationId}", outbreak: "${state.outbreak.id}", started_at: ${Math.round(state.mission.startT)}})`,
+  ];
+
+  for (const [personId, rec] of state.swabbed) {
+    lines.push(
+      `WITH inv MATCH (p:Person {id: ${personId}}) CREATE (inv)-[:SWABBED {at: ${Math.round(rec.atT)}, status: "${rec.status}"}]->(p)`,
+    );
+  }
+  for (const iv of state.quarantineLog) {
+    const endProp = iv.end !== null ? `, released_at: ${Math.round(iv.end)}` : "";
+    lines.push(
+      `WITH inv MATCH (p:Person {id: ${iv.personId}}) CREATE (inv)-[:QUARANTINED {at: ${Math.round(iv.start)}${endProp}}]->(p)`,
+    );
+  }
+  if (state.traceOverlay) {
+    for (const r of state.traceOverlay.ribbons) {
+      const targetId = r.kind === "backward" ? r.fromId : r.toId;
+      lines.push(
+        `WITH inv MATCH (p:Person {id: ${targetId}}) CREATE (inv)-[:TRACED {hop: ${r.hop}, kind: "${r.kind}", at: ${Math.round(r.contactT)}, duration_s: ${Math.round(r.durationS)}}]->(p)`,
+      );
+    }
+  }
+  lines.push(`RETURN inv.id AS investigation_id;`);
+  return lines.join("\n") + "\n";
 }
 
 /** Generate a clinical "Test & Isolate" CSV list from the current investigation. */
@@ -988,10 +1056,14 @@ export function evaluateBenchmark(state: GameState, ward: Ward): PolicyBenchmark
   const baselineSecondary = obEdges.length;
   const baselineCases = baselineSecondary + 1 + extraCount;
 
-  const outcomes = computeTimelineOutcomes(ward, state.outbreak, state.quarantined);
+  const outcomes = computeTimelineOutcomes(ward, state.outbreak, state.quarantined, state.quarantineLog);
   const yourAverted = outcomes.avertedEdges.length;
   const yourCases = outcomes.infectedAt.size;
-  const yourQuarantined = state.quarantined.size;
+  const everIsolated = new Set<number>([
+    ...state.quarantined.keys(),
+    ...state.quarantineLog.map(iv => iv.personId),
+  ]);
+  const yourQuarantined = everIsolated.size;
 
   const truthInfected = new Set<number>([
     state.outbreak.origin,

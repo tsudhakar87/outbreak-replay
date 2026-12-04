@@ -27,6 +27,7 @@ import {
   applySwab,
   applyTraceRibbons,
   buildExposureCsv,
+  buildInvestigationCypher,
   buildMissionCatalogue,
   dismissDayHandoff,
   evaluateBenchmark,
@@ -433,7 +434,7 @@ async function executeTool(personId: number, tool: Exclude<ToolId, null>) {
         cases.push({ id: personId, t: s.liveT });
       }
       const cleanIds = [...s.swabbed.values()].filter(r => r.status === "clean").map(r => r.personId);
-      const windowStart = Math.max(0, s.liveT - 43_200);
+      const HOP1_BACK_WINDOW_S = 172_800; // 48 h lookback for upstream source tracing
 
       const ribbons: TraceRibbon[] = [];
       let totalMs = 0;
@@ -443,57 +444,60 @@ async function executeTool(personId: number, tool: Exclude<ToolId, null>) {
       let primaryLabel = "RELATE 2-HOP BACKWARD TRACE";
       let primaryCli = "relate query --database data/ward.rl -f queries/backward_trace_step.cypher";
 
-      const skipBackward = s.mission.id === "ob-3" && personId === s.outbreak.origin;
+      // ── Hop 1 Backward Expansion (strictly observable — never peeks at outbreak.origin) ──
+      const hop1Frontier = cases.map(c => ({ id: c.id, t: c.t, case_id: c.id }));
+      const earliestCaseT = Math.min(...cases.map(c => c.t));
+      const windowStart1 = Math.max(0, earliestCaseT - HOP1_BACK_WINDOW_S);
+      const excluded1 = [...new Set([...cases.map(c => c.id), ...cleanIds])];
+      const b1 = await app.db.backwardTraceStep(hop1Frontier, windowStart1, excluded1);
+      totalMs += b1.elapsed_ms;
+      primaryCypher = b1.cypher;
+      primaryParams = b1.params;
+      primaryRows = b1.rows as unknown as Record<string, unknown>[];
 
-      if (!skipBackward) {
-        // ── Hop 1 Backward Expansion ──
-        const hop1Frontier = cases.map(c => ({ id: c.id, t: c.t, case_id: c.id }));
-        const excluded1 = [...new Set([...cases.map(c => c.id), ...cleanIds])];
-        const b1 = await app.db.backwardTraceStep(hop1Frontier, windowStart, excluded1);
-        totalMs += b1.elapsed_ms;
-        primaryCypher = b1.cypher;
-        primaryParams = b1.params;
-        primaryRows = b1.rows as unknown as Record<string, unknown>[];
+      const hop1Top = b1.rows.slice(0, 3);
+      hop1Top.forEach((r, idx) => {
+        ribbons.push({
+          kind: "backward",
+          hop: 1,
+          fromId: r.person_id,
+          toId: r.via_id ?? personId,
+          contactT: r.latest_contact,
+          durationS: r.total_contact_s,
+          casesReached: r.cases_reached,
+          isTopSource: idx === 0,
+        });
+      });
 
-        const hop1Top = b1.rows.slice(0, 3);
-        hop1Top.forEach((r, idx) => {
+      // ── Hop 2 Latency-Respecting Backward Expansion (src2 -> mid must be >= 10 h BEFORE mid -> case!) ──
+      const hop2Frontier = hop1Top
+        .slice(0, 2)
+        .map(r => ({
+          id: r.person_id,
+          t: r.latest_contact - LATENT_S,
+          case_id: r.via_id ?? personId,
+        }))
+        .filter(f => f.t > 0);
+      if (hop2Frontier.length > 0) {
+        const minHop2T = Math.min(...hop2Frontier.map(f => f.t));
+        const windowStart2 = Math.max(0, minHop2T - HOP1_BACK_WINDOW_S);
+        const excluded2 = [...new Set([...excluded1, ...hop1Top.map(r => r.person_id)])];
+        const b2 = await app.db.backwardTraceStep(hop2Frontier, windowStart2, excluded2);
+        totalMs += b2.elapsed_ms;
+        for (const r of b2.rows.slice(0, 2)) {
           ribbons.push({
             kind: "backward",
-            hop: 1,
+            hop: 2,
             fromId: r.person_id,
-            toId: r.via_id ?? personId,
+            toId: r.via_id ?? hop2Frontier[0].id,
             contactT: r.latest_contact,
             durationS: r.total_contact_s,
             casesReached: r.cases_reached,
-            isTopSource: idx === 0,
           });
-        });
-
-        // ── Hop 2 Time-Respecting Backward Expansion (contacts STRICTLY before Hop-1!) ──
-        if (hop1Top.length > 0) {
-          const hop2Frontier = hop1Top.slice(0, 2).map(r => ({
-            id: r.person_id,
-            t: r.latest_contact,
-            case_id: r.via_id ?? personId,
-          }));
-          const excluded2 = [...new Set([...excluded1, ...hop1Top.map(r => r.person_id)])];
-          const b2 = await app.db.backwardTraceStep(hop2Frontier, windowStart, excluded2);
-          totalMs += b2.elapsed_ms;
-          for (const r of b2.rows.slice(0, 2)) {
-            ribbons.push({
-              kind: "backward",
-              hop: 2,
-              fromId: r.person_id,
-              toId: r.via_id ?? hop2Frontier[0].id,
-              contactT: r.latest_contact,
-              durationS: r.total_contact_s,
-              casesReached: r.cases_reached,
-            });
-          }
         }
       }
 
-      // ── Hop 1 & Hop 2 Time-Respecting Forward Exposure ──
+      // ── Hop 1 & Hop 2 Latency-Respecting Forward Exposure ──
       const sinceFwd = Math.max(0, s.liveT - LATENT_S);
       const excludedFwd1 = [...new Set([personId, ...s.quarantined.keys()])];
       const f1 = await app.db.forwardExposureStep([{ id: personId, t: sinceFwd }], s.liveT, excludedFwd1);
@@ -513,8 +517,12 @@ async function executeTool(personId: number, tool: Exclude<ToolId, null>) {
         });
       }
 
-      if (f1Top.length > 0 && (skipBackward || ribbons.filter(r => r.hop === 2).length === 0)) {
-        const f2Frontier = f1Top.slice(0, 2).map(r => ({ id: r.person_id, t: r.first_exposure }));
+      // Hop 2 Forward strictly requires exp1 to finish the 10 h latent period (first_exposure + LATENT_S <= liveT)
+      const f2Frontier = f1Top
+        .slice(0, 2)
+        .map(r => ({ id: r.person_id, t: r.first_exposure + LATENT_S }))
+        .filter(f => f.t <= s.liveT);
+      if (f2Frontier.length > 0 && ribbons.filter(r => r.hop === 2).length === 0) {
         const excludedFwd2 = [...new Set([...excludedFwd1, ...f1Top.map(r => r.person_id)])];
         const f2 = await app.db.forwardExposureStep(f2Frontier, s.liveT, excludedFwd2);
         totalMs += f2.elapsed_ms;
@@ -531,7 +539,7 @@ async function executeTool(personId: number, tool: Exclude<ToolId, null>) {
         }
       }
 
-      if (skipBackward || !primaryCypher) {
+      if (hop1Top.length === 0 || !primaryCypher) {
         primaryLabel = "RELATE 2-HOP FORWARD EXPOSURE";
         primaryCypher = f1.cypher;
         primaryParams = f1.params;
@@ -623,15 +631,15 @@ ORDER BY total_s DESC
 LIMIT 6`;
   }
   if (preset === "twohop") {
-    const anchor = [...state.detected.keys()][0] ?? state.outbreak.origin;
+    const anchor = [...state.detected.keys()][0] ?? state.mission.firstAlertPerson;
     const tHi = Math.round(state.liveT);
-    const tLo = Math.max(0, tHi - 21_600);
+    const tLo = Math.max(0, tHi - 172_800);
     return `MATCH (caseNode:Person {id: ${anchor}})-[c2:CONTACT]-(mid:Person)
 WHERE c2.start <= ${tHi} AND c2.end >= ${tLo}
 WITH mid, max(c2.start) AS mid_t
 ORDER BY mid_t DESC LIMIT 5
 MATCH (src:Person)-[c1:CONTACT]-(mid)
-WHERE c1.start < mid_t AND c1.end >= ${tLo}
+WHERE c1.start <= mid_t - 36000 AND c1.end >= ${Math.max(0, tLo - 36000)}
   AND src.id <> ${anchor}
 RETURN src.id AS person_id, src.role AS role,
        mid.id AS via_id, max(c1.start) AS hop2_t
@@ -649,23 +657,40 @@ LIMIT 12`;
 RETURN r.policy AS policy, count(r) AS runs,
        avg(r.infected) AS avg_cases,
        avg(r.averted) AS avg_averted,
-       avg(r.quarantined) AS avg_isolated
+       avg(r.quarantined) AS avg_iso,
+       avg(r.swabs) AS avg_swabs,
+       avg(r.origin_found) AS origin_rate
 ORDER BY avg_cases DESC`;
 }
 
-// ─── CSV Download Helper ──────────────────────────────────────────────────────
+// ─── Export Helpers (Clinical CSV & Portable Relate .cypher Write-Back) ───────
 
-function downloadCsv(state: GameState, ward: Ward) {
-  const csv = buildExposureCsv(state, ward);
-  const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
+function downloadTextFile(content: string, filename: string, mime: string) {
+  const blob = new Blob([content], { type: mime });
   const url = URL.createObjectURL(blob);
   const a = document.createElement("a");
   a.href = url;
-  a.download = `outbreak-replay-${state.outbreak.id}-exposure-list.csv`;
+  a.download = filename;
   document.body.appendChild(a);
   a.click();
   a.remove();
   URL.revokeObjectURL(url);
+}
+
+function downloadCsv(state: GameState, ward: Ward) {
+  downloadTextFile(
+    buildExposureCsv(state, ward),
+    `outbreak-replay-${state.outbreak.id}-exposure-list.csv`,
+    "text/csv;charset=utf-8;",
+  );
+}
+
+function downloadCypher(state: GameState) {
+  downloadTextFile(
+    buildInvestigationCypher(state),
+    `${state.investigationId}.cypher`,
+    "text/plain;charset=utf-8;",
+  );
 }
 
 // ─── Event Wiring & Hotkeys ───────────────────────────────────────────────────
@@ -764,6 +789,12 @@ function wireEvents(ctx: AppCtx) {
     if (!ctx.state) return;
     sfx.playCard();
     downloadCsv(ctx.state, ctx.ward);
+  };
+
+  hud.onExportCypher = () => {
+    if (!ctx.state) return;
+    sfx.playCard();
+    downloadCypher(ctx.state);
   };
 
   hud.onRunCypher = (query: string) => void runInteractiveCypher(query);
