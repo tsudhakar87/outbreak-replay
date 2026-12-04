@@ -26,8 +26,7 @@ people = [
 ]
 
 contacts = [
-    {"a": r["a"], "b": r["b"], "start": r["start"], "end": r["end"],
-     "duration_s": r["dur"], "day": r["day"]}
+    [r["a"], r["b"], r["start"], r["end"], r["dur"], r["day"]]
     for r in db.execute(
         "MATCH (a:Person)-[r:CONTACT]->(b:Person) "
         "RETURN a.id AS a, b.id AS b, r.start AS start, r.end AS end, "
@@ -78,7 +77,7 @@ payload = {
     "infected": infected,
     "policyRuns": policy_runs,
 }
-OUT.write_text(json.dumps(payload))
+OUT.write_text(json.dumps(payload, separators=(",", ":")))
 size_kb = OUT.stat().st_size / 1024
 
 print(f"Wrote {OUT}")

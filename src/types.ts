@@ -276,10 +276,13 @@ export interface WorkerError {
   error: string;
 }
 
+/** Compact contact tuple [a, b, start, end, duration_s, day] for slim JSON payloads */
+export type ContactTuple = [number, number, number, number, number, number];
+
 /** Shape of public/ward.json */
 export interface WardJson {
   people:     { id: number; role: string }[];
-  contacts:   { a: number; b: number; start: number; end: number; duration_s: number; day: number }[];
+  contacts:   (Contact | ContactTuple)[];
   outbreaks:  Outbreak[];
   infected:   { outbreak: string; from: number; to: number; t: number; via_start: number; via_end: number }[];
   policyRuns?: PolicyRun[];

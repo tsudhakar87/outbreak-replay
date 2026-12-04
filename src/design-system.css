@@ -799,15 +799,33 @@ textarea:focus-visible {
   50% { box-shadow: 0 0 0 4px rgba(201, 138, 24, 0.35), 0 0 20px rgba(201, 138, 24, 0.55); }
 }
 
-/* ── Clinical Dossier Modals (Debrief, Evidence Lab & Morning Shift) ──────── */
-#debrief-modal, #evidence-modal, #day-modal {
+/* ── Clinical Dossier Modals (Debrief, Evidence Lab, Morning Shift & Health) ─ */
+#debrief-modal, #evidence-modal, #day-modal, #health-modal {
   position: absolute; inset: 0; z-index: 38;
   display: none; align-items: center; justify-content: center;
   background: rgba(22, 41, 51, 0.42); padding: 20px;
 }
-#debrief-modal.open, #evidence-modal.open, #day-modal.open { display: flex; }
+#debrief-modal.open, #evidence-modal.open, #day-modal.open, #health-modal.open { display: flex; }
 #evidence-modal { z-index: 42; }
+#health-modal { z-index: 44; }
 #day-modal { z-index: 36; }
+
+.health-grid {
+  display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px;
+  background: var(--surface-hi); border: 1px solid var(--border-subtle);
+  border-radius: var(--r-sm); padding: 10px 12px;
+}
+.health-kv-list {
+  display: flex; flex-direction: column; gap: 5px;
+  background: var(--surface-code); border: 1px solid var(--border-subtle);
+  border-radius: var(--r-xs); padding: 9px 11px;
+  font-family: var(--font-mono); font-variant-numeric: tabular-nums; font-size: 11px;
+}
+.health-kv {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+}
+.health-kv span:first-child { color: var(--muted); }
+.health-kv strong { color: var(--ink); }
 
 .mini-btn {
   background: var(--surface); border: 1.5px solid var(--border); border-radius: var(--r-xs);

@@ -15,6 +15,7 @@ import { WardScene } from "./scene/index.js";
 import {
   GameHUD,
   renderEvidenceModal,
+  renderHealthModal,
   renderMissionSelect,
   renderSandboxBar,
   type CypherPresetId,
@@ -30,8 +31,11 @@ import {
   buildExposureCsv,
   buildInvestigationCypher,
   buildMissionCatalogue,
+  decodeReplayHash,
   dismissDayHandoff,
+  encodeReplayHash,
   evaluateBenchmark,
+  hydrateReplayState,
   initialState,
   knownPositives,
   LATENT_S,
@@ -74,6 +78,7 @@ interface AppCtx {
   catalogue: MissionMeta[];
   state: GameState | null;
   sandbox: { active: boolean; dayIdx: number; beta: number };
+  bootTiming: { timeTo3dMs: number; wardFetchMs: number; wardFromCache: boolean };
   lastTickMs: number;
   busy: boolean;
 }
@@ -102,9 +107,15 @@ function bindSceneCallbacks(ctx: AppCtx) {
     if (!ctx.state) return;
     ctx.hud.setSelectedPerson(null, ctx.state, ctx.ward);
   };
+  ctx.scene.onContextLost = (lost: boolean) => {
+    ctx.hud.pushFxToast(
+      lost ? "WebGL GPU context lost — waiting for browser recovery…" : "WebGL GPU context restored!",
+      lost ? "positive" : "averted",
+    );
+  };
 }
 
-const WARD_CACHE_NAME = "outbreak-replay-ward-v2";
+const WARD_CACHE_NAME = "outbreak-replay-ward-v3";
 const REAL_OPFS_NAME = "outbreak_replay_lyon_v2";
 
 async function fetchWardJsonCached(): Promise<{ json: WardJson; fromCache: boolean; fetchMs: number }> {
@@ -153,6 +164,32 @@ async function switchWardMode(mode: "real" | "tutorial" | "mega") {
   app.wardMode = mode;
   app.scene = new WardScene(app.sceneMount, ward);
   bindSceneCallbacks(app);
+}
+
+async function launchSharedReplay(hash: string): Promise<boolean> {
+  if (!app) return false;
+  const parsed = decodeReplayHash(hash);
+  if (!parsed) return false;
+  const targetMode: "real" | "tutorial" | "mega" =
+    parsed.m === TUTORIAL_OUTBREAK_ID
+      ? "tutorial"
+      : parsed.m === MEGA_OUTBREAK_ID
+        ? "mega"
+        : "real";
+  if (app.wardMode !== targetMode) {
+    await switchWardMode(targetMode);
+  }
+  const hydrated = hydrateReplayState(parsed, app.ward);
+  if (!hydrated) return false;
+  app.state = hydrated;
+  app.hud.resetDebriefFlag();
+  app.hud.setCypherError(null);
+  app.hud.setVisible(true);
+  app.hud.setSelectedPerson(null, hydrated, app.ward);
+  app.scene.sync(hydrated, true);
+  app.hud.render(hydrated, app.ward);
+  app.lastTickMs = performance.now();
+  return true;
 }
 
 async function boot() {
@@ -213,12 +250,22 @@ async function boot() {
     catalogue,
     state: null,
     sandbox: { active: false, dayIdx: 1, beta: 0.32 },
+    bootTiming: { timeTo3dMs, wardFetchMs: Math.round(fetchMs), wardFromCache: fromCache },
     lastTickMs: performance.now(),
     busy: false,
   };
 
+  db.onRecovered = () => {
+    app?.hud.pushFxToast("Relate WASM worker recovered cleanly in memory", "contained");
+  };
+
   wireEvents(app);
-  void openMissionSelect(true);
+  const openedShared = window.location.hash.includes("replay=")
+    ? await launchSharedReplay(window.location.hash)
+    : false;
+  if (!openedShared) {
+    void openMissionSelect(true);
+  }
   requestAnimationFrame(gameLoop);
 }
 
@@ -872,6 +919,40 @@ function wireEvents(ctx: AppCtx) {
   hud.onToggleMute = () => sfx.toggleMute();
   hud.onOpenMissions = () => void openMissionSelect();
   hud.onOpenEvidence = () => void openEvidenceLab();
+
+  hud.onOpenHealth = () => {
+    const tel = ctx.db.getTelemetry();
+    const modal = document.getElementById("health-modal")!;
+    renderHealthModal(
+      modal,
+      {
+        ...ctx.bootTiming,
+        fps: ctx.scene.getFps(),
+        ...tel,
+        wardMode: ctx.wardMode,
+        peopleCount: ctx.ward.people.length,
+        contactCount: ctx.ward.contacts.length,
+      },
+      {
+        onResetCache: async () => {
+          await ctx.db.resetLocalCaches();
+          window.location.hash = "";
+          window.location.reload();
+        },
+      },
+    );
+  };
+
+  hud.onShareReplay = async () => {
+    if (!ctx.state) return false;
+    sfx.playCard();
+    const hash = encodeReplayHash(ctx.state);
+    try { history.replaceState(null, "", hash); } catch { /* ignore */ }
+    const shareUrl = `${window.location.origin}${window.location.pathname}${hash}`;
+    try { await navigator.clipboard.writeText(shareUrl); } catch { /* ignore */ }
+    ctx.hud.pushFxToast("Shareable replay link copied to clipboard", "averted");
+    return true;
+  };
 
   hud.onExportCsv = () => {
     if (!ctx.state) return;

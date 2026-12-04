@@ -60,9 +60,12 @@ export class WardScene {
   private sandboxTime = 178_000;
   private idleTime = 180_000; // ambient background playback during mission select
   private intro: IntroState | null = null;
+  private fpsEma = 60;
+  private contextLost = false;
 
   onPersonClick: ((id: number) => void) | null = null;
   onBackgroundClick: (() => void) | null = null;
+  onContextLost: ((lost: boolean) => void) | null = null;
 
   constructor(mount: HTMLElement, ward: Ward) {
     this.mount = mount;
@@ -78,6 +81,8 @@ export class WardScene {
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.05;
     this.renderer.domElement.style.cssText = "width:100%;height:100%;display:block;";
+    this.renderer.domElement.addEventListener("webglcontextlost", this._onContextLost, false);
+    this.renderer.domElement.addEventListener("webglcontextrestored", this._onContextRestored, false);
     mount.appendChild(this.renderer.domElement);
 
     // Scene
@@ -367,7 +372,12 @@ export class WardScene {
     this.raf = requestAnimationFrame(this._animate);
     const now = performance.now();
     const dt = Math.min(0.05, (now - this.lastPerf) / 1000);
+    const rawDt = (now - this.lastPerf) / 1000;
     this.lastPerf = now;
+    if (rawDt > 0.001 && rawDt < 1.0) {
+      this.fpsEma = this.fpsEma * 0.9 + (1 / rawDt) * 0.1;
+    }
+    if (this.contextLost) return;
     const timeSec = now / 1000;
 
     if (this.intro && this.intro.active) {
@@ -546,6 +556,21 @@ export class WardScene {
     }
   };
 
+  getFps(): number {
+    return Math.round(this.fpsEma);
+  }
+
+  private _onContextLost = (e: Event): void => {
+    e.preventDefault();
+    this.contextLost = true;
+    this.onContextLost?.(true);
+  };
+
+  private _onContextRestored = (): void => {
+    this.contextLost = false;
+    this.onContextLost?.(false);
+  };
+
   private _resize(): void {
     const w = this.mount.clientWidth || 1280;
     const h = this.mount.clientHeight || 720;
@@ -559,6 +584,8 @@ export class WardScene {
     this.controls.dispose();
     this.renderer.domElement.removeEventListener("pointermove", this._onPointerMove);
     this.renderer.domElement.removeEventListener("click", this._onClick);
+    this.renderer.domElement.removeEventListener("webglcontextlost", this._onContextLost);
+    this.renderer.domElement.removeEventListener("webglcontextrestored", this._onContextRestored);
     this.ro.disconnect();
     this.characters.dispose();
     this.overlays.dispose();

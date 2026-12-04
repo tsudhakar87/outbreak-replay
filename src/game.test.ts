@@ -392,4 +392,47 @@ describe("Live Shift Commander Engine (all 5 real missions + multi-hop + sandbox
     expect(graphOrig).toBeGreaterThan(directOrig);
     expect(graphAv).toBeGreaterThan(directAv);
   });
+
+  it("decodes compact tuple-encoded contacts from public/ward.json", () => {
+    expect(Array.isArray(wardJson.contacts[0])).toBe(true);
+    expect(ward.contacts.length).toBe(14037);
+    expect(ward.contacts[0]).toHaveProperty("a");
+    expect(ward.contacts[0]).toHaveProperty("duration_s");
+  });
+
+  it("round-trips zero-backend shareable replay URLs with exact averted & rank fidelity", async () => {
+    const { encodeReplayHash, decodeReplayHash, hydrateReplayState, releaseQuarantine } = await import("./game.js");
+    const ob1 = ward.outbreaks.find(o => o.id === "ob-1")!;
+    let s = initialState(ob1, ward);
+    s = advanceClock(s, ward, s.mission.firstAlertT - s.liveT + 10);
+    s = applySwab(s, ward, ob1.origin, ob1.t0, dummyCypher);
+    s = applyQuarantine(s, ward, ob1.origin);
+    s = advanceClock(s, ward, 2000);
+    s = releaseQuarantine(s, ward, ob1.origin);
+
+    const hash = encodeReplayHash(s);
+    expect(hash.startsWith("#replay=")).toBe(true);
+    expect(hash.length).toBeLessThan(180);
+
+    const decoded = decodeReplayHash(hash);
+    expect(decoded).not.toBeNull();
+    expect(decoded!.m).toBe("ob-1");
+    expect(decoded!.q.length).toBe(1);
+    expect(decoded!.q[0][2]).not.toBeNull(); // release timestamp preserved!
+
+    const hydrated = hydrateReplayState(decoded!, ward);
+    expect(hydrated).not.toBeNull();
+    expect(hydrated!.replayMode).toBe(true);
+    expect(hydrated!.over).toBe(true);
+
+    const origBench = evaluateBenchmark(s, ward);
+    const replayBench = evaluateBenchmark(hydrated!, ward);
+    expect(replayBench.yourAverted).toBe(origBench.yourAverted);
+    expect(replayBench.yourCases).toBe(origBench.yourCases);
+    expect(replayBench.rank).toBe(origBench.rank);
+
+    expect(decodeReplayHash("#replay=!!!invalid!!!")).toBeNull();
+    expect(decodeReplayHash("")).toBeNull();
+  });
 });
+

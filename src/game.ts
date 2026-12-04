@@ -1101,3 +1101,116 @@ export function evaluateBenchmark(state: GameState, ward: Ward): PolicyBenchmark
     rank,
   };
 }
+
+// ─── Zero-Backend Shareable Replay URLs (#replay=<base64url>) ─────────────────
+
+export interface ShareableReplay {
+  v: 1;
+  /** Outbreak / case id ("ob-1".."ob-5", "mega-1", "tut-0") */
+  m: string;
+  /** Quarantine log intervals [personId, start, end] */
+  q: [number, number, number | null][];
+  /** Swab records [personId, atT] */
+  s: [number, number][];
+}
+
+function toBase64Url(str: string): string {
+  const bytes = new TextEncoder().encode(str);
+  let bin = "";
+  for (const b of bytes) bin += String.fromCharCode(b);
+  return btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+
+function fromBase64Url(b64: string): string {
+  const pad = b64.length % 4 === 0 ? "" : "=".repeat(4 - (b64.length % 4));
+  const bin = atob(b64.replace(/-/g, "+").replace(/_/g, "/") + pad);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  return new TextDecoder().decode(bytes);
+}
+
+/** Encode a finished (or in-progress) run into a compact URL hash (#replay=...). */
+export function encodeReplayHash(state: GameState): string {
+  const log = state.quarantineLog.length
+    ? state.quarantineLog
+    : [...state.quarantined.entries()].map(([personId, start]) => ({ personId, start, end: null }));
+  const payload: ShareableReplay = {
+    v: 1,
+    m: state.outbreak.id,
+    q: log.map(iv => [iv.personId, Math.round(iv.start), iv.end === null ? null : Math.round(iv.end)]),
+    s: [...state.swabbed.values()].map(r => [r.personId, Math.round(r.atT)]),
+  };
+  return `#replay=${toBase64Url(JSON.stringify(payload))}`;
+}
+
+/** Decode a #replay=... URL hash, returning null if absent or malformed. */
+export function decodeReplayHash(hash: string): ShareableReplay | null {
+  const m = hash.match(/#?replay=([A-Za-z0-9_-]+)/);
+  if (!m) return null;
+  try {
+    const parsed = JSON.parse(fromBase64Url(m[1])) as Partial<ShareableReplay>;
+    if (parsed.v !== 1 || typeof parsed.m !== "string" || !Array.isArray(parsed.q) || !Array.isArray(parsed.s)) {
+      return null;
+    }
+    const q: [number, number, number | null][] = [];
+    for (const item of parsed.q) {
+      if (!Array.isArray(item) || item.length < 2) return null;
+      const [pid, start, end = null] = item;
+      if (typeof pid !== "number" || typeof start !== "number" || (end !== null && typeof end !== "number")) {
+        return null;
+      }
+      q.push([pid, start, end]);
+    }
+    const s: [number, number][] = [];
+    for (const item of parsed.s) {
+      if (!Array.isArray(item) || item.length < 2) return null;
+      const [pid, atT] = item;
+      if (typeof pid !== "number" || typeof atT !== "number") return null;
+      s.push([pid, atT]);
+    }
+    return { v: 1, m: parsed.m, q, s };
+  } catch {
+    return null;
+  }
+}
+
+/** Hydrate a decoded ShareableReplay into a ready-to-watch Timeline B Replay GameState. */
+export function hydrateReplayState(replay: ShareableReplay, ward: Ward): GameState | null {
+  const ob = ward.outbreaks.find(o => o.id === replay.m);
+  if (!ob) return null;
+  const base = initialState(ob, ward);
+  const quarantineLog = replay.q.map(([personId, start, end]) => ({ personId, start, end }));
+  const quarantined = new Map<number, number>();
+  for (const iv of quarantineLog) {
+    if (iv.end === null) quarantined.set(iv.personId, iv.start);
+  }
+  const outcomes = computeTimelineOutcomes(ward, ob, quarantined, quarantineLog);
+  const swabbed = new Map(base.swabbed);
+  for (const [personId, atT] of replay.s) {
+    if (!ward.byId.has(personId)) continue;
+    const infAt = outcomes.infectedAt.get(personId) ?? null;
+    const status =
+      infAt === null || atT < infAt
+        ? "clean"
+        : atT < infAt + LATENT_S
+          ? "incubating"
+          : "contagious";
+    swabbed.set(personId, { personId, status, atT, infectedAt: infAt });
+  }
+  return {
+    ...base,
+    quarantined,
+    quarantineLog,
+    swabbed,
+    liveT: base.mission.endT,
+    viewT: base.mission.startT,
+    paused: false,
+    over: true,
+    replayMode: true,
+    banner: {
+      text: `Watching shared Timeline B replay (${base.mission.title}) — scrub CCTV or click View Debrief.`,
+      tone: "success",
+    },
+  };
+}
+

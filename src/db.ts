@@ -2,7 +2,8 @@
  * Typed async wrapper over the Relate WASM worker.
  *
  * Supports multi-hop time-respecting queries, live Investigation write-backs,
- * PolicyRun shootout aggregates, custom outbreaks, and interactive Cypher execution.
+ * PolicyRun shootout aggregates, custom outbreaks, interactive Cypher execution,
+ * per-query timeout watchdog + automatic worker respawn, and local Four Golden Signals telemetry.
  */
 import type {
   BackwardTraceRow,
@@ -22,18 +23,59 @@ export interface QueryResult<T> {
   elapsed_ms: number;
 }
 
+export interface DbTelemetry {
+  queries: number;
+  errors: number;
+  respawns: number;
+  p50Ms: number;
+  p95Ms: number;
+  lastMs: number;
+  lastError: string | null;
+  opfsBacked: boolean;
+  opfsHit: boolean;
+  lastHydrateMs: number;
+}
+
 type Pending = {
+  cmd: string;
   resolve: (v: QueryResult<unknown>) => void;
   reject: (e: Error) => void;
+  timer: number;
 };
 
+const LOAD_TIMEOUT_MS = 35_000;
+const QUERY_TIMEOUT_MS = 10_000;
+const LATENCY_WINDOW = 60;
+
+function percentile(samples: number[], p: number): number {
+  if (!samples.length) return 0;
+  const sorted = [...samples].sort((a, b) => a - b);
+  const idx = Math.min(sorted.length - 1, Math.floor((p / 100) * sorted.length));
+  return sorted[idx];
+}
+
 export class DB {
-  private worker: Worker;
+  private worker!: Worker;
   private seq = 0;
   private pending = new Map<number, Pending>();
-  private readyPromise: Promise<void>;
+  private readyPromise!: Promise<void>;
+  private lastWardJson: WardJson | null = null;
+  private latencies: number[] = [];
+  private queries = 0;
+  private errors = 0;
+  private respawns = 0;
+  private lastError: string | null = null;
+  private opfsBacked = false;
+  private opfsHit = false;
+  private lastHydrateMs = 0;
+
+  onRecovered: ((reason: string) => void) | null = null;
 
   constructor() {
+    this._spawnWorker();
+  }
+
+  private _spawnWorker(): void {
     this.worker = new Worker(new URL("./db.worker.ts", import.meta.url), { type: "module" });
     this.readyPromise = new Promise((resolve, reject) => {
       const onReady = (e: MessageEvent) => {
@@ -49,21 +91,107 @@ export class DB {
       if (data.type) return;
       const p = this.pending.get(data.id);
       if (!p) return;
+      clearTimeout(p.timer);
       this.pending.delete(data.id);
-      if (data.ok) p.resolve((data as WorkerResponse<unknown>).result);
-      else p.reject(new Error((data as WorkerError).error));
+      if (data.ok) {
+        const res = (data as WorkerResponse<unknown>).result;
+        if (p.cmd !== "load-ward") this._recordLatency(res.elapsed_ms);
+        p.resolve(res);
+      } else {
+        const errMsg = (data as WorkerError).error;
+        this.errors++;
+        this.lastError = errMsg;
+        p.reject(new Error(errMsg));
+      }
     });
+
+    this.worker.addEventListener("error", (ev) => {
+      const msg = ev.message || "Relate WASM worker crashed";
+      this._recoverWorker(msg);
+    });
+  }
+
+  private _recordLatency(ms: number): void {
+    this.queries++;
+    this.latencies.push(ms);
+    if (this.latencies.length > LATENCY_WINDOW) this.latencies.shift();
+  }
+
+  private _recoverWorker(reason: string): void {
+    this.errors++;
+    this.respawns++;
+    this.lastError = reason;
+    for (const [id, p] of this.pending) {
+      clearTimeout(p.timer);
+      p.reject(new Error(`Relate worker reset: ${reason}`));
+      this.pending.delete(id);
+    }
+    try { this.worker.terminate(); } catch { /* ignore */ }
+    this._spawnWorker();
+    if (this.lastWardJson) {
+      // Respawn in-memory (skipping OPFS) so a corrupted OPFS file cannot loop-crash
+      void this.loadWard(this.lastWardJson, undefined).catch(() => {});
+    }
+    this.onRecovered?.(reason);
   }
 
   ready(): Promise<void> { return this.readyPromise; }
 
+  getTelemetry(): DbTelemetry {
+    const lastMs = this.latencies.length ? this.latencies[this.latencies.length - 1] : 0;
+    return {
+      queries: this.queries,
+      errors: this.errors,
+      respawns: this.respawns,
+      p50Ms: Number(percentile(this.latencies, 50).toFixed(1)),
+      p95Ms: Number(percentile(this.latencies, 95).toFixed(1)),
+      lastMs: Number(lastMs.toFixed(1)),
+      lastError: this.lastError,
+      opfsBacked: this.opfsBacked,
+      opfsHit: this.opfsHit,
+      lastHydrateMs: Math.round(this.lastHydrateMs),
+    };
+  }
+
+  /** Clear browser Cache API ward entries and Relate OPFS database files. */
+  async resetLocalCaches(): Promise<void> {
+    if (typeof caches !== "undefined") {
+      try {
+        const keys = await caches.keys();
+        await Promise.all(keys.filter(k => k.startsWith("outbreak-replay-")).map(k => caches.delete(k)));
+      } catch { /* ignore */ }
+    }
+    if (typeof navigator !== "undefined" && navigator.storage?.getDirectory) {
+      try {
+        const root = await navigator.storage.getDirectory();
+        const iter = (root as unknown as { entries?: () => AsyncIterable<[string, FileSystemHandle]> }).entries;
+        if (iter) {
+          for await (const [name] of iter.call(root)) {
+            if (name.includes("outbreak_replay")) {
+              await root.removeEntry(name, { recursive: true }).catch(() => {});
+            }
+          }
+        }
+      } catch { /* ignore */ }
+    }
+  }
+
   private async call<T>(cmd: string, payload?: unknown): Promise<QueryResult<T>> {
     await this.readyPromise;
     const id = ++this.seq;
+    const timeoutMs = cmd === "load-ward" ? LOAD_TIMEOUT_MS : QUERY_TIMEOUT_MS;
     return new Promise((resolve, reject) => {
+      const timer = window.setTimeout(() => {
+        if (!this.pending.has(id)) return;
+        this.pending.delete(id);
+        this._recoverWorker(`Query '${cmd}' timed out after ${timeoutMs / 1000}s`);
+        reject(new Error(`Query '${cmd}' timed out`));
+      }, timeoutMs);
       this.pending.set(id, {
+        cmd,
         resolve: v => resolve(v as QueryResult<T>),
         reject,
+        timer,
       });
       this.worker.postMessage({ id, cmd, payload });
     });
@@ -71,11 +199,16 @@ export class DB {
 
   // ─── Read queries ───────────────────────────────────────────────────────────
 
-  loadWard(json: WardJson, opfsName?: string) {
-    return this.call<{ people: number; contacts: number; infected: number; cached?: boolean; opfs?: boolean }>(
-      "load-ward",
-      { json, opfsName },
-    );
+  async loadWard(json: WardJson, opfsName?: string) {
+    this.lastWardJson = json;
+    const res = await this.call<{
+      people: number; contacts: number; infected: number; cached?: boolean; opfs?: boolean;
+    }>("load-ward", { json, opfsName });
+    const row = res.rows[0];
+    this.opfsHit = Boolean(row?.cached);
+    this.opfsBacked = Boolean(row?.cached || row?.opfs);
+    this.lastHydrateMs = res.elapsed_ms;
+    return res;
   }
 
   observe(personId: number) {

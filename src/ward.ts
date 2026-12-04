@@ -3,11 +3,19 @@
  * Called once on startup in the main thread; the result is passed
  * into every pure game function and the Three.js renderer.
  */
-import type { InfectedEdge, Outbreak, Ward, WardJson, Role } from "./types.js";
+import type { Contact, ContactTuple, InfectedEdge, Outbreak, Ward, WardJson, Role } from "./types.js";
+
+export function normalizeContacts(raw: (Contact | ContactTuple)[]): Contact[] {
+  if (!raw.length) return [];
+  if (!Array.isArray(raw[0])) return raw as Contact[];
+  return (raw as ContactTuple[]).map(([a, b, start, end, duration_s, day]) => ({
+    a, b, start, end, duration_s, day,
+  }));
+}
 
 export function buildWard(json: WardJson): Ward {
   const people = json.people.map(p => ({ id: p.id, role: p.role as Role }));
-  const contacts = json.contacts;
+  const contacts = normalizeContacts(json.contacts);
   const outbreaks = [...json.outbreaks];
   const infected = [...json.infected];
   const policyRuns = json.policyRuns ?? [];

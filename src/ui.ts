@@ -33,6 +33,8 @@ const ICO = {
   bolt:    `<svg width="11" height="11" viewBox="0 0 24 24" fill="currentColor"><path d="M13 2L4 14h7l-1 8 9-12h-7l1-8z"/></svg>`,
   chevR:   `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"/></svg>`,
   chevD:   `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>`,
+  pulse:   `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>`,
+  link:    `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>`,
   gear:    `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>`,
 };
 
@@ -104,6 +106,8 @@ export class GameHUD {
   onReleaseQuarantine: ((personId: number) => void) | null = null;
   onDismissDayHandoff: (() => void) | null = null;
   onExportCypher: (() => void) | null = null;
+  onOpenHealth: (() => void) | null = null;
+  onShareReplay: (() => Promise<boolean> | boolean) | null = null;
 
   private hudEl: HTMLElement;
   private debriefEl: HTMLElement;
@@ -182,6 +186,7 @@ export class GameHUD {
               <button class="sm-item" id="hud-mute-btn">${ICO.volOn}<span>Sound: On</span></button>
               <button class="sm-item" id="hud-cam-btn">${ICO.camera}<span>Reset Camera</span></button>
               <button class="sm-item" id="hud-cypher-menu-btn">${ICO.code}<span>Relate Cypher Explorer</span></button>
+              <button class="sm-item" id="hud-health-btn">${ICO.pulse}<span>System Health</span></button>
               <div class="sm-sep"></div>
               <button class="sm-item" id="btn-csv">${ICO.csv}<span>Export Exposure CSV</span></button>
               <button class="sm-item" id="btn-debrief">${ICO.chart}<span>End Shift &amp; Debrief</span></button>
@@ -362,6 +367,7 @@ ORDER BY total_s DESC LIMIT 6</textarea>
     q("#hud-cases-btn").addEventListener("click", () => { closeMenu(); this.onOpenMissions?.(); });
     q("#hud-cam-btn").addEventListener("click", () => { closeMenu(); this.onResetCam?.(); });
     q("#hud-cypher-menu-btn").addEventListener("click", () => { closeMenu(); setCypherOpen(!this.cypherOpen); });
+    q("#hud-health-btn").addEventListener("click", () => { closeMenu(); this.onOpenHealth?.(); });
     this.muteBtn.addEventListener("click", () => {
       const muted = this.onToggleMute?.() ?? false;
       this.muteBtn.innerHTML = muted ? `${ICO.volOff}<span>Sound: Muted</span>` : `${ICO.volOn}<span>Sound: On</span>`;
@@ -838,9 +844,10 @@ ORDER BY total_s DESC LIMIT 6</textarea>
 
           ${isTut ? "" : `
           <div class="debrief-btns">
-            <button class="dbtn" id="db-csv">${ICO.csv}Export CSV</button>
-            <button class="dbtn" id="db-cypher">${ICO.code}Export .cypher</button>
-            <button class="dbtn" id="db-evidence">${ICO.chart}Evidence Lab</button>
+            <button class="dbtn" id="db-share">${ICO.link}Share Link</button>
+            <button class="dbtn" id="db-csv">${ICO.csv}CSV</button>
+            <button class="dbtn" id="db-cypher">${ICO.code}.cypher</button>
+            <button class="dbtn" id="db-evidence">${ICO.chart}Evidence</button>
           </div>`}
           <div class="debrief-btns">
             <button class="dbtn" id="db-replay">Explore Replay</button>
@@ -852,6 +859,14 @@ ORDER BY total_s DESC LIMIT 6</textarea>
     `;
 
     this.debriefEl.classList.add("open");
+    const shareBtn = this.debriefEl.querySelector<HTMLButtonElement>("#db-share");
+    shareBtn?.addEventListener("click", async () => {
+      const ok = await this.onShareReplay?.();
+      if (ok && shareBtn) {
+        shareBtn.innerHTML = `${ICO.link}Link Copied!`;
+        window.setTimeout(() => { shareBtn.innerHTML = `${ICO.link}Share Link`; }, 1800);
+      }
+    });
     this.debriefEl.querySelector("#db-csv")?.addEventListener("click", () => this.onExportCsv?.());
     this.debriefEl.querySelector("#db-cypher")?.addEventListener("click", () => this.onExportCypher?.());
     this.debriefEl.querySelector("#db-evidence")?.addEventListener("click", () => this.onOpenEvidence?.());
@@ -1126,3 +1141,95 @@ export function renderSandboxBar(
     handlers.onCancel();
   });
 }
+
+// ─── Local Four Golden Signals System Health Modal ────────────────────────────
+
+export interface SystemHealthSnapshot {
+  timeTo3dMs: number;
+  wardFetchMs: number;
+  wardFromCache: boolean;
+  fps: number;
+  queries: number;
+  p50Ms: number;
+  p95Ms: number;
+  errors: number;
+  respawns: number;
+  lastError: string | null;
+  opfsBacked: boolean;
+  opfsHit: boolean;
+  lastHydrateMs: number;
+  wardMode: string;
+  peopleCount: number;
+  contactCount: number;
+}
+
+export function renderHealthModal(
+  container: HTMLElement,
+  snap: SystemHealthSnapshot,
+  handlers: { onResetCache: () => Promise<void> },
+): void {
+  const statusLabel = snap.errors === 0 && snap.respawns === 0 ? "Healthy" : "Recovered";
+  const statusCls = snap.errors === 0 ? "rank-Gold" : "rank-Uncontained";
+  const opfsStatus = snap.opfsHit
+    ? `OPFS Hit (${snap.lastHydrateMs} ms)`
+    : snap.opfsBacked
+      ? `OPFS Cold Fill (${snap.lastHydrateMs} ms)`
+      : `In-Memory (${snap.lastHydrateMs} ms)`;
+
+  container.innerHTML = `
+    <div class="dossier-card" style="width:490px">
+      <div class="dossier-head">
+        <div class="dossier-title-wrap">
+          <span class="dossier-kicker">Client Observability · Four Golden Signals</span>
+          <div class="dossier-title">System Health</div>
+        </div>
+        <div style="display:flex;align-items:center;gap:8px">
+          <span class="rank-badge ${statusCls}">${statusLabel}</span>
+          <button class="mini-btn" id="health-close" style="padding:5px 8px">${ICO.close}Close</button>
+        </div>
+      </div>
+      <div class="dossier-body">
+        <div class="health-grid">
+          <div class="metric">
+            <span class="metric-val val-mint">${snap.fps} fps</span>
+            <span class="metric-lbl">WebGL Frame Rate</span>
+          </div>
+          <div class="metric">
+            <span class="metric-val">${snap.p95Ms.toFixed(1)} ms</span>
+            <span class="metric-lbl">Cypher P95 (${snap.queries} q)</span>
+          </div>
+          <div class="metric">
+            <span class="metric-val ${snap.errors > 0 ? "val-coral" : "val-mint"}">${snap.errors}</span>
+            <span class="metric-lbl">Errors (${snap.respawns} respawn)</span>
+          </div>
+        </div>
+
+        <div class="health-kv-list">
+          <div class="health-kv"><span>Time to 3D Ward</span><strong>${snap.timeTo3dMs} ms</strong></div>
+          <div class="health-kv"><span>Ward JSON Fetch</span><strong>${snap.wardFetchMs} ms (${snap.wardFromCache ? "Cache API hit" : "Network"})</strong></div>
+          <div class="health-kv"><span>Relate WASM Storage</span><strong>${opfsStatus}</strong></div>
+          <div class="health-kv"><span>Cypher Median (P50)</span><strong>${snap.p50Ms.toFixed(1)} ms</strong></div>
+          <div class="health-kv"><span>Active Graph (${escapeHtml(snap.wardMode)})</span><strong>${snap.peopleCount} nodes · ${snap.contactCount.toLocaleString()} contacts</strong></div>
+          ${snap.lastError ? `<div class="health-kv"><span>Last Error</span><strong style="color:var(--coral-ink)">${escapeHtml(snap.lastError)}</strong></div>` : ""}
+        </div>
+
+        <div class="debrief-btns">
+          <button class="dbtn" id="health-reset-cache">Reset Local Cache &amp; Reload</button>
+          <button class="dbtn dbtn-primary" id="health-done">Done</button>
+        </div>
+      </div>
+    </div>
+  `;
+  container.classList.add("open");
+
+  const close = () => container.classList.remove("open");
+  container.querySelector("#health-close")!.addEventListener("click", close);
+  container.querySelector("#health-done")!.addEventListener("click", close);
+  const resetBtn = container.querySelector<HTMLButtonElement>("#health-reset-cache")!;
+  resetBtn.addEventListener("click", async () => {
+    resetBtn.disabled = true;
+    resetBtn.textContent = "Clearing OPFS & Cache…";
+    await handlers.onResetCache();
+  });
+}
+

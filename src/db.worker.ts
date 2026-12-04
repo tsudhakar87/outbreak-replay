@@ -97,8 +97,13 @@ async function loadWard(json: WardJson, opfsName?: string) {
       `UNWIND $rows AS r
        MATCH (a:Person {id: r.a}), (b:Person {id: r.b})
        CREATE (a)-[:CONTACT {start: r.start, end: r.end, duration_s: r.dur, day: r.day}]->(b)`,
-      { rows: json.contacts.slice(i, i + BATCH)
-          .map(c => ({ a: c.a, b: c.b, start: c.start, end: c.end, dur: c.duration_s, day: c.day })) }
+      {
+        rows: json.contacts.slice(i, i + BATCH).map(c =>
+          Array.isArray(c)
+            ? { a: c[0], b: c[1], start: c[2], end: c[3], dur: c[4], day: c[5] }
+            : { a: c.a, b: c.b, start: c.start, end: c.end, dur: c.duration_s, day: c.day },
+        ),
+      }
     );
 
   if (json.outbreaks.length)
