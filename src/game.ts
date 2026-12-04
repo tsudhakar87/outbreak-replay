@@ -33,11 +33,13 @@ export const LATENT_S = 36_000;   // 10 h incubation before contagious
 export const TOTAL_S  = 347_640;  // dataset end timestamp
 
 export const SPEEDS = [
-  { label: "1x", secsPerRealSec: 90 },
-  { label: "4x", secsPerRealSec: 360 },
+  { label: "0.5x", secsPerRealSec: 45 },
+  { label: "1x",   secsPerRealSec: 90 },
+  { label: "2x",   secsPerRealSec: 180 },
+  { label: "4x",   secsPerRealSec: 360 },
 ] as const;
 
-export const DEFAULT_SPEED = SPEEDS[1].secsPerRealSec;
+export const DEFAULT_SPEED = SPEEDS[2].secsPerRealSec;
 export const AVERTED_PER_BED_REWARD = 3;
 
 // ─── Deterministic in-browser SIR simulator (Custom Patient Zero Sandbox) ─────

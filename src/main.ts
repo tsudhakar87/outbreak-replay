@@ -869,7 +869,7 @@ function wireEvents(ctx: AppCtx) {
       replayMode: true,
       viewT: ctx.state.mission.startT,
       paused: false,
-      speed: SPEEDS[1].secsPerRealSec,
+      speed: SPEEDS[2].secsPerRealSec,
     }, true);
   };
 

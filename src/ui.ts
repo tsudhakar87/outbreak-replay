@@ -124,8 +124,7 @@ export class GameHUD {
   private cctvToggleBtn!: HTMLButtonElement;
   private cctvDrawerEl!: HTMLElement;
   private playBtn!: HTMLButtonElement;
-  private speed1xBtn!: HTMLButtonElement;
-  private speed4xBtn!: HTMLButtonElement;
+  private speedBtns: { btn: HTMLButtonElement; secsPerRealSec: number }[] = [];
   private skipBtn!: HTMLButtonElement;
   private clockEl!: HTMLElement;
   private modeEl!: HTMLElement;
@@ -204,8 +203,7 @@ export class GameHUD {
                 <button class="cctv-btn cctv-btn-play" id="btn-play" title="Play / Pause [Space]">${ICO.play}<span>Play</span></button>
                 <button class="cctv-btn cctv-btn-skip" id="btn-skip" title="Jump to next alert or averted event">${ICO.skip}<span>Next</span></button>
                 <div class="speed-seg" role="group" aria-label="Shift Speed">
-                  <button class="speed-seg-btn" id="btn-speed-1x" title="1x Shift Speed">1x</button>
-                  <button class="speed-seg-btn active" id="btn-speed-4x" title="4x Shift Speed (Default)">4x</button>
+                  ${SPEEDS.map(sp => `<button class="speed-seg-btn ${sp.label === "2x" ? "active" : ""}" data-speed="${sp.secsPerRealSec}" title="${sp.label} Shift Speed">${sp.label}</button>`).join("")}
                 </div>
                 <button class="cctv-btn" id="btn-cctv-toggle" title="Toggle CCTV Rewind Scrubber">${ICO.rewind}<span>CCTV</span></button>
               </div>
@@ -303,8 +301,10 @@ ORDER BY total_s DESC LIMIT 6</textarea>
     this.cctvToggleBtn       = q("#btn-cctv-toggle");
     this.cctvDrawerEl        = q("#cctv-drawer");
     this.playBtn             = q("#btn-play");
-    this.speed1xBtn          = q("#btn-speed-1x");
-    this.speed4xBtn          = q("#btn-speed-4x");
+    this.speedBtns           = [...this.hudEl.querySelectorAll<HTMLButtonElement>(".speed-seg-btn[data-speed]")].map(btn => ({
+      btn,
+      secsPerRealSec: Number(btn.dataset.speed),
+    }));
     this.skipBtn             = q("#btn-skip");
     this.clockEl             = q("#hud-clock");
     this.modeEl              = q("#hud-mode");
@@ -376,8 +376,9 @@ ORDER BY total_s DESC LIMIT 6</textarea>
     q("#btn-debrief").addEventListener("click", () => { closeMenu(); this.onFinishEarly?.(); });
     this.debriefPillBtn.addEventListener("click", () => this.onFinishEarly?.());
     this.playBtn.addEventListener("click", () => this.onTogglePlay?.());
-    this.speed1xBtn.addEventListener("click", () => this.onSetSpeed?.(SPEEDS[0].secsPerRealSec));
-    this.speed4xBtn.addEventListener("click", () => this.onSetSpeed?.(SPEEDS[1].secsPerRealSec));
+    for (const item of this.speedBtns) {
+      item.btn.addEventListener("click", () => this.onSetSpeed?.(item.secsPerRealSec));
+    }
     this.skipBtn.addEventListener("click", () => this.onSkipNext?.());
     this.modeEl.addEventListener("click", () => this.onJumpLive?.());
     this.scrubInput.addEventListener("input", () => this.onScrub?.(Number(this.scrubInput.value)));
@@ -491,8 +492,9 @@ ORDER BY total_s DESC LIMIT 6</textarea>
       : `${ICO.pause}<span>Pause</span>`;
     this.playBtn.classList.toggle("is-paused", state.paused);
 
-    this.speed1xBtn.classList.toggle("active", state.speed <= SPEEDS[0].secsPerRealSec);
-    this.speed4xBtn.classList.toggle("active", state.speed > SPEEDS[0].secsPerRealSec);
+    for (const item of this.speedBtns) {
+      item.btn.classList.toggle("active", Math.abs(state.speed - item.secsPerRealSec) < 1);
+    }
 
     const nextT = nextEventTime(state, ward);
     this.skipBtn.disabled = state.over || nextT <= state.liveT + 30;

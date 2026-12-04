@@ -279,7 +279,7 @@ describe("Live Shift Commander Engine (all 5 real missions + multi-hop + sandbox
 
     let s = initialState(megaWard.outbreaks[0], megaWard);
     expect(s.speed).toBe(DEFAULT_SPEED);
-    expect(s.speed).toBe(360);
+    expect(s.speed).toBe(180);
 
     // Advance to Wave 1 first alert (D1 10:15)
     s = advanceClock(s, megaWard, s.mission.firstAlertT - s.liveT + 10);
