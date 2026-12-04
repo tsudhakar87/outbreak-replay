@@ -883,7 +883,6 @@ export function renderMissionSelect(
   container.innerHTML = `
     <div class="ms-panel">
       <div class="ms-header">
-        <span class="ms-kicker">Lyon Geriatric Ward · Neo4j Relate</span>
         <div class="ms-title">OUTBREAK <span>REPLAY</span></div>
         <div class="ms-sub">
           75 real staff &amp; patients, 14,037 contact episodes across 4 days — running locally in your browser via <strong>@relate/relate-wasm</strong>.
@@ -896,7 +895,6 @@ export function renderMissionSelect(
             <span>Training Ward · Interactive Tutorial</span>
             <span class="tut-start-pill">Start Here</span>
           </div>
-          <div class="mb-sub">7-person synthetic shift — learn Trace, Swab &amp; Quarantine in 60s.</div>
         </div>
         <div class="mb-meta" style="color:var(--mint)">
           4 steps<br/>7 people
@@ -909,7 +907,6 @@ export function renderMissionSelect(
             <span>Metro General · 3-Source Surge</span>
             <span class="diff-pill diff-Hard">3 Sources</span>
           </div>
-          <div class="mb-sub">32-person 2-day hospital surge — 3 independent outbreak waves + fever false alarms!</div>
         </div>
         <div class="mb-meta" style="color:var(--gold)">
           3 waves<br/>32 people
@@ -921,10 +918,6 @@ export function renderMissionSelect(
       <div class="ms-extra-row">
         <button class="ms-extra-btn sandbox" id="ms-sandbox-btn">${ICO.flask}<span>Custom Outbreak</span></button>
         <button class="ms-extra-btn" id="ms-evidence-btn">${ICO.chart}<span>Evidence Lab</span></button>
-      </div>
-
-      <div class="ms-footer">
-        SocioPatterns Hospital Network (CC BY-NC-SA 3.0) · Single-file <code>ward.rl</code>
       </div>
     </div>
   `;
@@ -949,7 +942,6 @@ export function renderMissionSelect(
           <span>${m.title}</span>
           <span class="diff-pill diff-${m.difficulty}">${m.difficulty}</span>
         </div>
-        <div class="mb-sub">${m.subtitle}</div>
       </div>
       <div class="mb-meta">
         ${ob.infected_count} cases<br/>
