@@ -104,6 +104,41 @@ function bindSceneCallbacks(ctx: AppCtx) {
   };
 }
 
+const WARD_CACHE_NAME = "outbreak-replay-ward-v2";
+const REAL_OPFS_NAME = "outbreak_replay_lyon_v2";
+
+async function fetchWardJsonCached(): Promise<{ json: WardJson; fromCache: boolean; fetchMs: number }> {
+  const t0 = performance.now();
+  const url = new URL("./ward.json", window.location.href).href;
+
+  if (typeof caches !== "undefined") {
+    try {
+      const cache = await caches.open(WARD_CACHE_NAME);
+      const cached = await cache.match(url);
+      if (cached && cached.ok) {
+        const json = (await cached.json()) as WardJson;
+        // Background refresh (stale-while-revalidate) so updates propagate silently
+        void fetch(url, { cache: "no-cache" }).then(fresh => {
+          if (fresh.ok) void cache.put(url, fresh.clone());
+        }).catch(() => {});
+        return { json, fromCache: true, fetchMs: performance.now() - t0 };
+      }
+      const res = await fetch(url);
+      if (!res.ok) throw new Error(`fetch ./ward.json failed: ${res.status}`);
+      void cache.put(url, res.clone()).catch(() => {});
+      const json = (await res.json()) as WardJson;
+      return { json, fromCache: false, fetchMs: performance.now() - t0 };
+    } catch {
+      // Cache API unavailable (e.g. opaque origin or restricted storage) — direct fetch
+    }
+  }
+
+  const res = await fetch(url);
+  if (!res.ok) throw new Error(`fetch ./ward.json failed: ${res.status}`);
+  const json = (await res.json()) as WardJson;
+  return { json, fromCache: false, fetchMs: performance.now() - t0 };
+}
+
 async function switchWardMode(mode: "real" | "tutorial" | "mega") {
   if (!app || app.wardMode === mode) return;
   const json = mode === "tutorial"
@@ -112,7 +147,7 @@ async function switchWardMode(mode: "real" | "tutorial" | "mega") {
       ? buildMegaWardJson()
       : app.realWardJson;
   const ward = mode === "real" ? app.realWard : buildWard(json);
-  await app.db.loadWard(json);
+  await app.db.loadWard(json, mode === "real" ? REAL_OPFS_NAME : undefined);
   app.scene.dispose();
   app.ward = ward;
   app.wardMode = mode;
@@ -121,24 +156,38 @@ async function switchWardMode(mode: "real" | "tutorial" | "mega") {
 }
 
 async function boot() {
-  setStatus("Initialising Relate WASM worker…");
+  const tBoot = performance.now();
+  setStatus("Loading Lyon hospital ward & Relate WASM…");
+
+  // 1. Kick off Relate WASM worker compilation and cached ward.json fetch IN PARALLEL.
   const db = new DB();
-  await db.ready();
-  logLine("✓ Relate WASM engine ready");
+  const { json, fromCache, fetchMs } = await fetchWardJsonCached();
+  logLine(
+    `✓ Loaded ${json.people.length} staff & patients, ${json.contacts.length} contacts ` +
+    `(${fetchMs.toFixed(0)} ms${fromCache ? " · cache hit" : ""})`
+  );
 
-  setStatus("Fetching Lyon hospital ward dataset…");
-  const json: WardJson = await fetch("./ward.json").then(r => {
-    if (!r.ok) throw new Error(`fetch ./ward.json failed: ${r.status}`);
-    return r.json();
-  });
-  logLine(`✓ Loaded ${json.people.length} staff & patients, ${json.contacts.length} contact episodes`);
-
+  // 2. Build JS ward layout immediately (~15 ms) and start Relate OPFS hydration in the
+  //    background worker while the 3D ward renders and plays the opening nurse-cough intro!
   const ward = buildWard(json);
   const catalogue = buildMissionCatalogue(ward);
 
-  setStatus("Populating local Relate graph…");
-  const loaded = await db.loadWard(json);
-  logLine(`✓ Relate graph ready (${loaded.elapsed_ms.toFixed(0)} ms · ${ward.policyRuns.length} policy runs)`);
+  let timeTo3dMs = 0;
+  const hydratePromise = db.loadWard(json, REAL_OPFS_NAME).then(loaded => {
+    const row = loaded.rows[0];
+    const metrics = {
+      timeTo3dMs,
+      wardFetchMs: Math.round(fetchMs),
+      wardFromCache: fromCache,
+      relateHydrateMs: Math.round(loaded.elapsed_ms),
+      relateOpfsHit: Boolean(row?.cached),
+      relateOpfsBacked: Boolean(row?.cached || row?.opfs),
+    };
+    (window as unknown as { __outbreakBootMetrics?: typeof metrics }).__outbreakBootMetrics = metrics;
+    return loaded;
+  });
+  // Avoid unhandled rejections if worker throws before a query awaits it
+  hydratePromise.catch(() => {});
 
   document.getElementById("boot")!.style.display = "none";
   document.getElementById("app")!.style.display  = "block";
@@ -150,6 +199,7 @@ async function boot() {
 
   const scene = new WardScene(sceneMount, ward);
   const hud   = new GameHUD(hudEl, debriefEl, dayModalEl);
+  timeTo3dMs = Math.round(performance.now() - tBoot);
 
   app = {
     realWardJson: json,

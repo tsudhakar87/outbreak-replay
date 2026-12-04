@@ -57,7 +57,8 @@ export class DB {
 
   ready(): Promise<void> { return this.readyPromise; }
 
-  private call<T>(cmd: string, payload?: unknown): Promise<QueryResult<T>> {
+  private async call<T>(cmd: string, payload?: unknown): Promise<QueryResult<T>> {
+    await this.readyPromise;
     const id = ++this.seq;
     return new Promise((resolve, reject) => {
       this.pending.set(id, {
@@ -70,8 +71,11 @@ export class DB {
 
   // ─── Read queries ───────────────────────────────────────────────────────────
 
-  loadWard(json: WardJson) {
-    return this.call<{ people: number; contacts: number; infected: number }>("load-ward", json);
+  loadWard(json: WardJson, opfsName?: string) {
+    return this.call<{ people: number; contacts: number; infected: number; cached?: boolean; opfs?: boolean }>(
+      "load-ward",
+      { json, opfsName },
+    );
   }
 
   observe(personId: number) {

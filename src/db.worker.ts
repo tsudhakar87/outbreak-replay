@@ -31,13 +31,62 @@ function cypher(query: string, params: Record<string, unknown> = {}) {
   };
 }
 
-// ─── Ward loading ─────────────────────────────────────────────────────────────
+// ─── Ward loading (with optional native Relate OPFS cache) ───────────────────
 
-async function loadWard(json: WardJson) {
-  if (db) (db as RelateDb & { close?: () => void }).close?.();
-  db = new RelateDb();
+async function loadWard(json: WardJson, opfsName?: string) {
+  const tStart = performance.now();
+  if (db) {
+    try { db.free(); } catch { /* ignore */ }
+    db = null;
+  }
 
-  const BATCH = 500;
+  let usingOpfs = false;
+  if (opfsName) {
+    try {
+      db = await RelateDb.open(`opfs://${opfsName}`);
+      usingOpfs = true;
+    } catch {
+      // Private browsing, multi-tab lock, or unsupported OPFS — fall back to memory.
+      db = new RelateDb();
+    }
+  } else {
+    db = new RelateDb();
+  }
+
+  // Fast path: if persistent OPFS DB already holds this exact ward dataset, skip all inserts!
+  if (usingOpfs) {
+    try {
+      const check = cypher(
+        "MATCH (p:Person) RETURN count(p) AS people, count{()-[:CONTACT]->()} AS contacts, count{(:Outbreak)} AS outbreaks, count{(:PolicyRun)} AS runs"
+      );
+      const row = (check.rows[0] ?? {}) as {
+        people?: number; contacts?: number; outbreaks?: number; runs?: number;
+      };
+      const expectedRuns = json.policyRuns?.length ?? 0;
+      if (
+        row.people === json.people.length &&
+        row.contacts === json.contacts.length &&
+        (row.outbreaks ?? 0) >= json.outbreaks.length &&
+        row.runs === expectedRuns
+      ) {
+        return {
+          rows: [{ people: row.people, contacts: row.contacts, infected: json.infected.length, cached: true }],
+          cypher: `/* OPFS cache hit: opfs://${opfsName} */`,
+          params: { opfsName, cached: true },
+          elapsed_ms: performance.now() - tStart,
+        };
+      }
+      db.reset();
+    } catch {
+      try { db.reset(); } catch {
+        try { db.free(); } catch { /* ignore */ }
+        db = new RelateDb();
+        usingOpfs = false;
+      }
+    }
+  }
+
+  const BATCH = 2000;
 
   for (let i = 0; i < json.people.length; i += BATCH)
     cypher("UNWIND $rows AS r CREATE (:Person {id: r.id, role: r.role})",
@@ -84,7 +133,11 @@ async function loadWard(json: WardJson) {
   const counts = cypher(
     "MATCH (p:Person) RETURN count(p) AS people, count{()-[:CONTACT]->()} AS contacts, count{()-[:INFECTED]->()} AS infected"
   );
-  return counts;
+  return {
+    ...counts,
+    rows: counts.rows.map(r => ({ ...(r as Record<string, unknown>), cached: false, opfs: usingOpfs })),
+    elapsed_ms: performance.now() - tStart,
+  };
 }
 
 // ─── Named Cypher queries ─────────────────────────────────────────────────────
@@ -265,104 +318,109 @@ const QUERIES = {
     ORDER BY i.t`,
 };
 
-// ─── Message dispatch ─────────────────────────────────────────────────────────
+// ─── Strict FIFO message queue (prevents interleaving during async OPFS open) ─
 
-self.addEventListener("message", async (e) => {
+let workerQueue: Promise<void> = Promise.resolve();
+
+self.addEventListener("message", (e) => {
   const { id, cmd, payload } = e.data as { id: number; cmd: string; payload: unknown };
-  try {
-    let result;
-    if (cmd === "load-ward") {
-      result = await loadWard(payload as WardJson);
-    } else if (cmd === "observe") {
-      const { personId } = payload as { personId: number };
-      result = cypher(QUERIES.observe, { personId });
-    } else if (cmd === "scan") {
-      const { personId, outbreakId } = payload as { personId: number; outbreakId: string };
-      result = cypher(QUERIES.scan, { personId, outbreakId });
-    } else if (cmd === "backward-trace") {
-      const { cases, windowStart, excluded } = payload as {
-        cases: { id: number; t: number }[];
-        windowStart: number;
-        excluded: number[];
-      };
-      result = cypher(QUERIES.backwardTrace, { cases, windowStart, excluded });
-    } else if (cmd === "backward-trace-step") {
-      const { frontier, windowStart, excluded } = payload as {
-        frontier: { id: number; t: number; case_id: number }[];
-        windowStart: number;
-        excluded: number[];
-      };
-      result = cypher(QUERIES.backwardTraceStep, { frontier, windowStart, excluded });
-    } else if (cmd === "forward-exposure") {
-      const { personId, since, until, excluded } = payload as {
-        personId: number;
-        since: number;
-        until: number;
-        excluded: number[];
-      };
-      result = cypher(QUERIES.forwardExposure, { personId, since, until, excluded });
-    } else if (cmd === "forward-exposure-step") {
-      const { frontier, until, excluded } = payload as {
-        frontier: { id: number; t: number }[];
-        until: number;
-        excluded: number[];
-      };
-      result = cypher(QUERIES.forwardExposureStep, { frontier, until, excluded });
-    } else if (cmd === "start-investigation") {
-      result = cypher(QUERIES.startInvestigation, payload as Record<string, unknown>);
-    } else if (cmd === "record-swab") {
-      result = cypher(QUERIES.recordSwab, payload as Record<string, unknown>);
-    } else if (cmd === "record-quarantine") {
-      result = cypher(QUERIES.recordQuarantine, payload as Record<string, unknown>);
-    } else if (cmd === "record-trace") {
-      result = cypher(QUERIES.recordTrace, payload as Record<string, unknown>);
-    } else if (cmd === "register-custom-outbreak") {
-      const { outbreak, edges } = payload as { outbreak: Outbreak; edges: InfectedEdge[] };
-      cypher("MATCH (o:Outbreak {id: $id}) DETACH DELETE o", { id: outbreak.id });
-      cypher("MATCH ()-[r:INFECTED {outbreak: $id}]->() DELETE r", { id: outbreak.id });
-      cypher(
-        "CREATE (:Outbreak {id: $id, origin: $origin, t0: $t0, infected_count: $n, beta: $beta, seed: $seed})",
-        { id: outbreak.id, origin: outbreak.origin, t0: outbreak.t0, n: outbreak.infected_count, beta: outbreak.beta, seed: outbreak.seed }
-      );
-      if (edges.length) {
+  workerQueue = workerQueue.then(async () => {
+    try {
+      let result;
+      if (cmd === "load-ward") {
+        const p = payload as { json?: WardJson; opfsName?: string } & Partial<WardJson>;
+        result = await loadWard(p.json ?? (payload as WardJson), p.opfsName);
+      } else if (cmd === "observe") {
+        const { personId } = payload as { personId: number };
+        result = cypher(QUERIES.observe, { personId });
+      } else if (cmd === "scan") {
+        const { personId, outbreakId } = payload as { personId: number; outbreakId: string };
+        result = cypher(QUERIES.scan, { personId, outbreakId });
+      } else if (cmd === "backward-trace") {
+        const { cases, windowStart, excluded } = payload as {
+          cases: { id: number; t: number }[];
+          windowStart: number;
+          excluded: number[];
+        };
+        result = cypher(QUERIES.backwardTrace, { cases, windowStart, excluded });
+      } else if (cmd === "backward-trace-step") {
+        const { frontier, windowStart, excluded } = payload as {
+          frontier: { id: number; t: number; case_id: number }[];
+          windowStart: number;
+          excluded: number[];
+        };
+        result = cypher(QUERIES.backwardTraceStep, { frontier, windowStart, excluded });
+      } else if (cmd === "forward-exposure") {
+        const { personId, since, until, excluded } = payload as {
+          personId: number;
+          since: number;
+          until: number;
+          excluded: number[];
+        };
+        result = cypher(QUERIES.forwardExposure, { personId, since, until, excluded });
+      } else if (cmd === "forward-exposure-step") {
+        const { frontier, until, excluded } = payload as {
+          frontier: { id: number; t: number }[];
+          until: number;
+          excluded: number[];
+        };
+        result = cypher(QUERIES.forwardExposureStep, { frontier, until, excluded });
+      } else if (cmd === "start-investigation") {
+        result = cypher(QUERIES.startInvestigation, payload as Record<string, unknown>);
+      } else if (cmd === "record-swab") {
+        result = cypher(QUERIES.recordSwab, payload as Record<string, unknown>);
+      } else if (cmd === "record-quarantine") {
+        result = cypher(QUERIES.recordQuarantine, payload as Record<string, unknown>);
+      } else if (cmd === "record-trace") {
+        result = cypher(QUERIES.recordTrace, payload as Record<string, unknown>);
+      } else if (cmd === "register-custom-outbreak") {
+        const { outbreak, edges } = payload as { outbreak: Outbreak; edges: InfectedEdge[] };
+        cypher("MATCH (o:Outbreak {id: $id}) DETACH DELETE o", { id: outbreak.id });
+        cypher("MATCH ()-[r:INFECTED {outbreak: $id}]->() DELETE r", { id: outbreak.id });
         cypher(
-          `UNWIND $rows AS r
-           MATCH (a:Person {id: r.a}), (b:Person {id: r.b})
-           CREATE (a)-[:INFECTED {outbreak: r.ob, t: r.t, via_start: r.vs, via_end: r.ve}]->(b)`,
-          { rows: edges.map(e => ({ a: e.from, b: e.to, ob: e.outbreak, t: e.t, vs: e.via_start, ve: e.via_end })) }
+          "CREATE (:Outbreak {id: $id, origin: $origin, t0: $t0, infected_count: $n, beta: $beta, seed: $seed})",
+          { id: outbreak.id, origin: outbreak.origin, t0: outbreak.t0, n: outbreak.infected_count, beta: outbreak.beta, seed: outbreak.seed }
         );
+        if (edges.length) {
+          cypher(
+            `UNWIND $rows AS r
+             MATCH (a:Person {id: r.a}), (b:Person {id: r.b})
+             CREATE (a)-[:INFECTED {outbreak: r.ob, t: r.t, via_start: r.vs, via_end: r.ve}]->(b)`,
+            { rows: edges.map(e => ({ a: e.from, b: e.to, ob: e.outbreak, t: e.t, vs: e.via_start, ve: e.via_end })) }
+          );
+        }
+        result = {
+          rows: [{ id: outbreak.id, infected: edges.length }],
+          cypher: `CREATE (:Outbreak {id: "${outbreak.id}", origin: ${outbreak.origin}, t0: ${outbreak.t0}})`,
+          params: { id: outbreak.id, edges: edges.length },
+          elapsed_ms: 1.0,
+        };
+      } else if (cmd === "policy-shootout") {
+        result = cypher(QUERIES.policyShootout);
+      } else if (cmd === "run-raw-cypher") {
+        const { query, params } = payload as { query: string; params?: Record<string, unknown> };
+        result = cypher(query, params ?? {});
+      } else if (cmd === "contagious-at") {
+        result = cypher(QUERIES.contagiousAt, payload as Record<string, unknown>);
+      } else if (cmd === "could-spread") {
+        result = cypher(QUERIES.couldSpread, payload as Record<string, unknown>);
+      } else if (cmd === "ask-graph") {
+        result = cypher(QUERIES.askGraph, payload as Record<string, unknown>);
+      } else if (cmd === "graph-reconstruct") {
+        result = cypher(QUERIES.graphReconstruct, payload as Record<string, unknown>);
+      } else if (cmd === "true-chain") {
+        result = cypher(QUERIES.trueChain, payload as Record<string, unknown>);
+      } else {
+        throw new Error(`Unknown cmd: ${cmd}`);
       }
-      result = {
-        rows: [{ id: outbreak.id, infected: edges.length }],
-        cypher: `CREATE (:Outbreak {id: "${outbreak.id}", origin: ${outbreak.origin}, t0: ${outbreak.t0}})`,
-        params: { id: outbreak.id, edges: edges.length },
-        elapsed_ms: 1.0,
-      };
-    } else if (cmd === "policy-shootout") {
-      result = cypher(QUERIES.policyShootout);
-    } else if (cmd === "run-raw-cypher") {
-      const { query, params } = payload as { query: string; params?: Record<string, unknown> };
-      result = cypher(query, params ?? {});
-    } else if (cmd === "contagious-at") {
-      result = cypher(QUERIES.contagiousAt, payload as Record<string, unknown>);
-    } else if (cmd === "could-spread") {
-      result = cypher(QUERIES.couldSpread, payload as Record<string, unknown>);
-    } else if (cmd === "ask-graph") {
-      result = cypher(QUERIES.askGraph, payload as Record<string, unknown>);
-    } else if (cmd === "graph-reconstruct") {
-      result = cypher(QUERIES.graphReconstruct, payload as Record<string, unknown>);
-    } else if (cmd === "true-chain") {
-      result = cypher(QUERIES.trueChain, payload as Record<string, unknown>);
-    } else {
-      throw new Error(`Unknown cmd: ${cmd}`);
+      self.postMessage({ id, ok: true, result });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      self.postMessage({ id, ok: false, error: msg });
     }
-    self.postMessage({ id, ok: true, result });
-  } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
-    self.postMessage({ id, ok: false, error: msg });
-  }
+  });
 });
 
-init(wasmUrl)
+init({ module_or_path: wasmUrl })
   .then(() => self.postMessage({ type: "ready" }))
   .catch(err => self.postMessage({ type: "error", error: String(err) }));
