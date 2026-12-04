@@ -47,6 +47,11 @@ export class WardScene {
   private ro: ResizeObserver;
   private raf = 0;
   private lastPerf = performance.now();
+  private lastRenderPerf = 0;
+  private lastInteractionPerf = performance.now();
+  private viewW = 1280;
+  private viewH = 720;
+  private disposed = false;
 
   private diorama: WardDiorama;
   private characters: CharacterLayer;
@@ -72,9 +77,9 @@ export class WardScene {
     this.ward = ward;
     this.choreo = buildChoreography(ward);
 
-    // Renderer with crisp daylight tone mapping & soft shadows
-    this.renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: "high-performance" });
-    this.renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+    // Renderer with crisp daylight tone mapping & soft shadows (default powerPreference avoids pegging discrete GPUs)
+    this.renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: "default" });
+    this.renderer.setPixelRatio(Math.min(devicePixelRatio, 1.5));
     this.renderer.setClearColor(BG_HOSPITAL);
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
@@ -91,6 +96,8 @@ export class WardScene {
     // Camera — narrow FOV gives crisp tabletop isometric diorama framing
     const w = mount.clientWidth || 1280;
     const h = mount.clientHeight || 720;
+    this.viewW = w;
+    this.viewH = h;
     this.camera = new THREE.PerspectiveCamera(32, w / h, 0.5, 220);
     this.camera.position.copy(HERO_CAM_POS);
     this.camera.lookAt(HERO_CAM_TGT);
@@ -104,6 +111,7 @@ export class WardScene {
     this.controls.maxDistance = 68;
     this.controls.minPolarAngle = Math.PI * 0.14;
     this.controls.maxPolarAngle = Math.PI * 0.42;
+    this.controls.addEventListener("change", this._onCameraInteraction);
 
     // Bright sunlit hospital daylight 3-point studio lighting
     const hemi = new THREE.HemisphereLight(0xfffdf8, 0xc3d6ce, 1.08);
@@ -151,6 +159,7 @@ export class WardScene {
     // Events
     this.renderer.domElement.addEventListener("pointermove", this._onPointerMove);
     this.renderer.domElement.addEventListener("click", this._onClick);
+    document.addEventListener("visibilitychange", this._onVisibilityChange);
     this.ro = new ResizeObserver(() => this._resize());
     this.ro.observe(mount);
     this._resize();
@@ -159,7 +168,9 @@ export class WardScene {
     const initFrame = computeWardFrame(ward, this.choreo, this.idleTime, new Map(), new Set());
     this.characters.setTargets(initFrame.poses, new Map(), true);
 
-    this._animate();
+    if (!document.hidden) {
+      this._startLoop();
+    }
   }
 
   /**
@@ -289,6 +300,7 @@ export class WardScene {
 
   /** Sync 3D ward to the current GameState (snap=true on mission start or big scrubs). */
   sync(state: GameState | null, snap = false): void {
+    this.lastInteractionPerf = performance.now();
     this.state = state;
     if (state) {
       this.sandboxPicking = false;
@@ -368,9 +380,50 @@ export class WardScene {
     this.controls.update();
   }
 
+  private _startLoop(): void {
+    if (this.disposed || this.raf !== 0) return;
+    this.lastPerf = performance.now();
+    this.lastRenderPerf = 0;
+    this.raf = requestAnimationFrame(this._animate);
+  }
+
+  private _stopLoop(): void {
+    if (this.raf !== 0) {
+      cancelAnimationFrame(this.raf);
+      this.raf = 0;
+    }
+  }
+
+  private _onVisibilityChange = (): void => {
+    if (document.hidden) {
+      this._stopLoop();
+    } else {
+      this._startLoop();
+    }
+  };
+
+  private _onCameraInteraction = (): void => {
+    this.lastInteractionPerf = performance.now();
+  };
+
   private _animate = (): void => {
+    if (this.disposed || document.hidden) {
+      this.raf = 0;
+      return;
+    }
     this.raf = requestAnimationFrame(this._animate);
     const now = performance.now();
+
+    // Frame pacing: cap at ~60 fps active (avoids 120 Hz ProMotion over-rendering)
+    // and ~30 fps when paused/idle behind modals without recent camera/pointer interaction.
+    const recentlyInteracted = now - this.lastInteractionPerf < 600;
+    const isActiveMotion = Boolean(this.intro?.active) || recentlyInteracted || Boolean(this.state && !this.state.paused);
+    const minFrameMs = isActiveMotion ? 15.5 : 32;
+    if (this.lastRenderPerf > 0 && now - this.lastRenderPerf < minFrameMs) {
+      return;
+    }
+    this.lastRenderPerf = now;
+
     const dt = Math.min(0.05, (now - this.lastPerf) / 1000);
     const rawDt = (now - this.lastPerf) / 1000;
     this.lastPerf = now;
@@ -432,11 +485,10 @@ export class WardScene {
         this.camera.lookAt(closeTgt);
 
         // Project sharp clinical "COUGH" tag next to her
-        const rect = this.renderer.domElement.getBoundingClientRect();
         const wp = new THREE.Vector3(intro.nursePos.x, 1.85, intro.nursePos.z).project(this.camera);
         if (wp.z <= 1 && el >= 0.2) {
-          const px = Math.round((wp.x * 0.5 + 0.5) * rect.width);
-          const py = Math.round((-wp.y * 0.5 + 0.5) * rect.height);
+          const px = Math.round((wp.x * 0.5 + 0.5) * this.viewW);
+          const py = Math.round((-wp.y * 0.5 + 0.5) * this.viewH);
           this.pinsEl.innerHTML = `<div class="scene-pin" style="left:${px}px;top:${py}px"><div class="pin pin-positive">∗ COUGH · NURSE #${intro.nurseId}</div></div>`;
         }
       } else {
@@ -486,13 +538,12 @@ export class WardScene {
     if (!this.intro) this.controls.update();
     this.renderer.render(this.scene, this.camera);
 
-    const rect = this.renderer.domElement.getBoundingClientRect();
     if (this.state) {
       this.overlays.renderLabels(
         this.pinsEl,
         this.camera,
-        rect.width,
-        rect.height,
+        this.viewW,
+        this.viewH,
         this.state,
         this.ward,
         this.characters,
@@ -506,8 +557,8 @@ export class WardScene {
         if (wp && person) {
           const p = wp.clone().project(this.camera);
           if (p.z <= 1) {
-            const x = Math.round((p.x * 0.5 + 0.5) * rect.width);
-            const y = Math.round((-p.y * 0.5 + 0.5) * rect.height);
+            const x = Math.round((p.x * 0.5 + 0.5) * this.viewW);
+            const y = Math.round((-p.y * 0.5 + 0.5) * this.viewH);
             const roleName =
               person.role === "NUR" ? "Nurse" :
               person.role === "MED" ? "Doctor" :
@@ -538,6 +589,7 @@ export class WardScene {
   }
 
   private _onPointerMove = (e: PointerEvent): void => {
+    this.lastInteractionPerf = performance.now();
     const hit = this._pickPerson(e);
     this.hoveredId = hit;
     this.characters.setHover(hit);
@@ -546,6 +598,7 @@ export class WardScene {
   };
 
   private _onClick = (e: MouseEvent): void => {
+    this.lastInteractionPerf = performance.now();
     const hit = this._pickPerson(e);
     if (hit !== null) {
       this.characters.setSelected(hit);
@@ -574,13 +627,18 @@ export class WardScene {
   private _resize(): void {
     const w = this.mount.clientWidth || 1280;
     const h = this.mount.clientHeight || 720;
+    this.viewW = w;
+    this.viewH = h;
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
     this.renderer.setSize(w, h, false);
   }
 
   dispose(): void {
-    cancelAnimationFrame(this.raf);
+    this.disposed = true;
+    this._stopLoop();
+    document.removeEventListener("visibilitychange", this._onVisibilityChange);
+    this.controls.removeEventListener("change", this._onCameraInteraction);
     this.controls.dispose();
     this.renderer.domElement.removeEventListener("pointermove", this._onPointerMove);
     this.renderer.domElement.removeEventListener("click", this._onClick);

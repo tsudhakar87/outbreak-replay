@@ -106,7 +106,7 @@ function stopAgent(clearLog = false) {
 }
 
 async function stepAgentOnce() {
-  if (!app || !app.agent.active || !app.state || app.busy || app.agent.busy) return;
+  if (document.hidden || !app || !app.agent.active || !app.state || app.busy || app.agent.busy) return;
   if (app.state.over) {
     stopAgent(false);
     return;
@@ -350,7 +350,7 @@ async function boot() {
   if (!openedShared) {
     void openMissionSelect(true);
   }
-  requestAnimationFrame(gameLoop);
+  startGameLoop();
 }
 
 let playedOpeningIntro = false;
@@ -593,10 +593,37 @@ function commitState(next: GameState, snapScene = false) {
   }
 }
 
-// ─── Real-time simulation tick ────────────────────────────────────────────────
+// ─── Real-time simulation tick (pauses cleanly when tab is hidden) ────────────
+
+let gameLoopRaf = 0;
+
+function startGameLoop() {
+  if (gameLoopRaf !== 0 || document.hidden) return;
+  if (app) app.lastTickMs = performance.now();
+  gameLoopRaf = requestAnimationFrame(gameLoop);
+}
+
+function stopGameLoop() {
+  if (gameLoopRaf !== 0) {
+    cancelAnimationFrame(gameLoopRaf);
+    gameLoopRaf = 0;
+  }
+}
+
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) {
+    stopGameLoop();
+  } else {
+    startGameLoop();
+  }
+});
 
 function gameLoop(now: number) {
-  requestAnimationFrame(gameLoop);
+  if (document.hidden) {
+    gameLoopRaf = 0;
+    return;
+  }
+  gameLoopRaf = requestAnimationFrame(gameLoop);
   if (!app || !app.state) return;
 
   const dtSec = Math.min(0.1, (now - app.lastTickMs) / 1000);
