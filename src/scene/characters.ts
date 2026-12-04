@@ -737,7 +737,26 @@ export class CharacterLayer {
       if (isHovered) {
         actor.hoverRing.scale.setScalar(1.0 + 0.08 * Math.sin(timeSec * 6));
       }
+
+      // Opening cinematic nurse cough pose override
+      if (this.coughingId === actor.id && this.coughIntensity > 0.01) {
+        const k = this.coughIntensity;
+        actor.body.rotation.x = 0.30 * k;
+        actor.body.position.y = -0.04 * k;
+        actor.headGroup.rotation.x = 0.42 * k;
+        actor.armL.rotation.x = -1.45 * k;
+        actor.armL.rotation.z = -0.35 * k;
+        actor.cheekMat.color.setHex(0xe03b43);
+      }
     }
+  }
+
+  private coughingId: number | null = null;
+  private coughIntensity = 0;
+
+  setCoughing(personId: number | null, intensity = 0): void {
+    this.coughingId = personId;
+    this.coughIntensity = Math.max(0, Math.min(1, intensity));
   }
 
   dispose(): void {

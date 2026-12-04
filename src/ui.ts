@@ -881,8 +881,15 @@ export function renderMissionSelect(
     onOpenEvidence: () => void;
     onOpenSandbox: () => void;
   },
+  fadeIn = false,
 ): void {
   container.style.display = "flex";
+  if (fadeIn) {
+    container.classList.remove("is-visible");
+    requestAnimationFrame(() => requestAnimationFrame(() => container.classList.add("is-visible")));
+  } else {
+    container.classList.add("is-visible");
+  }
   container.innerHTML = `
     <div class="ms-panel">
       <div class="ms-header">
@@ -904,7 +911,7 @@ export function renderMissionSelect(
         </div>
       </button>
 
-      <button class="mission-btn" id="ms-mega-btn" style="border-color:#c47a3b;background:linear-gradient(135deg,#2a1e24 0%,#1c243a 100%)">
+      <button class="mission-btn mission-btn-mega" id="ms-mega-btn">
         <div class="mb-left">
           <div class="mb-title">
             <span>Metro General · 3-Source Surge</span>

@@ -167,11 +167,13 @@ async function boot() {
   };
 
   wireEvents(app);
-  void openMissionSelect();
+  void openMissionSelect(true);
   requestAnimationFrame(gameLoop);
 }
 
-async function openMissionSelect() {
+let playedOpeningIntro = false;
+
+async function openMissionSelect(playIntro = false) {
   if (!app) return;
   app.state = null;
   app.sandbox.active = false;
@@ -183,13 +185,48 @@ async function openMissionSelect() {
   app.scene.setSandboxPicking(false);
   app.scene.sync(null);
   const msEl = document.getElementById("mission-select")!;
-  renderMissionSelect(msEl, app.catalogue, app.ward, {
-    onStartTutorial: () => { sfx.playCard(); void startTutorial(); },
-    onStartMega: () => { sfx.playCard(); void startMega(); },
-    onPick: id => { sfx.playCard(); void startMission(id); },
-    onOpenEvidence: () => { sfx.playCard(); void openEvidenceLab(); },
-    onOpenSandbox: () => { sfx.playCard(); openSandboxMode(); },
-  });
+  const skipBtn = document.getElementById("intro-skip-btn")!;
+
+  const showModal = (fadeIn: boolean) => {
+    skipBtn.classList.remove("open");
+    renderMissionSelect(msEl, app!.catalogue, app!.ward, {
+      onStartTutorial: () => { sfx.playCard(); void startTutorial(); },
+      onStartMega: () => { sfx.playCard(); void startMega(); },
+      onPick: id => { sfx.playCard(); void startMission(id); },
+      onOpenEvidence: () => { sfx.playCard(); void openEvidenceLab(); },
+      onOpenSandbox: () => { sfx.playCard(); openSandboxMode(); },
+    }, fadeIn);
+  };
+
+  if (playIntro && !playedOpeningIntro) {
+    playedOpeningIntro = true;
+    msEl.style.display = "none";
+    msEl.classList.remove("is-visible");
+    skipBtn.classList.add("open");
+
+    const finishIntro = () => {
+      window.removeEventListener("keydown", onIntroKey);
+      skipBtn.onclick = null;
+      app?.scene.skipIntro(true);
+    };
+    const onIntroKey = (ev: KeyboardEvent) => {
+      if (ev.key === "Escape" || ev.key === " " || ev.key === "Enter") {
+        ev.preventDefault();
+        finishIntro();
+      }
+    };
+    skipBtn.onclick = finishIntro;
+    window.addEventListener("keydown", onIntroKey);
+
+    app.scene.playOpeningIntro(() => {
+      window.removeEventListener("keydown", onIntroKey);
+      skipBtn.onclick = null;
+      showModal(true);
+    });
+  } else {
+    app.scene.skipIntro(false);
+    showModal(false);
+  }
 }
 
 async function startTutorial() {
