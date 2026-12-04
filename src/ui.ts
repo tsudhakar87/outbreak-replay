@@ -1092,10 +1092,12 @@ export function renderEvidenceModal(
 
 export function renderSandboxBar(
   container: HTMLElement,
-  opts: { dayIdx: number; beta: number },
+  opts: { dayIdx: number; beta: number; csvLabel?: string | null; csvError?: string | null },
   handlers: {
     onChangeDay: (dayIdx: number) => void;
     onChangeBeta: (beta: number) => void;
+    onUploadCsv: (text: string, filename: string) => void;
+    onDownloadSampleCsv: () => void;
     onCancel: () => void;
   },
 ): void {
@@ -1110,23 +1112,36 @@ export function renderSandboxBar(
     { val: 0.48, label: "Fast" },
   ];
 
+  const hintHtml = opts.csvError
+    ? `<div class="sb-hint" style="color:var(--coral-ink);font-weight:700">${escapeHtml(opts.csvError)}</div>`
+    : opts.csvLabel
+      ? `<div class="sb-hint" style="color:var(--mint-ink);font-weight:600">${escapeHtml(opts.csvLabel)} — click any person on the 3D ward to seed Patient Zero</div>`
+      : `<div class="sb-hint">Click any person on the 3D ward to seed Patient Zero — or upload your own contact CSV (stays 100% local in Relate WASM)</div>`;
+
   container.innerHTML = `
     <div class="sb-row">
       <span class="sb-tag">${ICO.flask}<span>Custom Outbreak</span></span>
       <span class="sb-sep"></span>
+      ${opts.csvLabel ? "" : `
       <div class="sb-group">
         <span class="sb-lbl">Start</span>
         ${days.map(d => `<button class="sb-pill ${opts.dayIdx === d.idx ? "active" : ""}" data-day="${d.idx}">${d.label}</button>`).join("")}
       </div>
-      <span class="sb-sep"></span>
+      <span class="sb-sep"></span>`}
       <div class="sb-group">
         <span class="sb-lbl">Spread</span>
         ${betas.map(b => `<button class="sb-pill ${Math.abs(opts.beta - b.val) < 0.01 ? "active" : ""}" data-beta="${b.val}">${b.label}</button>`).join("")}
       </div>
       <span class="sb-sep"></span>
+      <div class="sb-group">
+        <input type="file" id="sb-csv-input" accept=".csv,.tsv,.txt,.dat" style="display:none" />
+        <button class="sb-pill" id="sb-csv-btn" title="Load your own local hospital contact CSV (a,b,start,end) into Relate WASM">Upload CSV</button>
+        <button class="sb-pill" id="sb-sample-btn" title="Download a sample 12-person ward contact CSV">Sample</button>
+      </div>
+      <span class="sb-sep"></span>
       <button class="mini-btn" id="sb-cancel" title="Cancel Sandbox">${ICO.close}</button>
     </div>
-    <div class="sb-hint">Click any Nurse, Doctor, Patient, or Admin on the 3D ward to seed Patient Zero</div>
+    ${hintHtml}
   `;
   container.classList.add("open");
 
@@ -1136,6 +1151,15 @@ export function renderSandboxBar(
   container.querySelectorAll<HTMLButtonElement>("[data-beta]").forEach(btn => {
     btn.addEventListener("click", () => handlers.onChangeBeta(Number(btn.dataset.beta)));
   });
+  const fileInput = container.querySelector<HTMLInputElement>("#sb-csv-input")!;
+  container.querySelector("#sb-csv-btn")!.addEventListener("click", () => fileInput.click());
+  fileInput.addEventListener("change", async () => {
+    const file = fileInput.files?.[0];
+    if (!file) return;
+    const text = await file.text();
+    handlers.onUploadCsv(text, file.name);
+  });
+  container.querySelector("#sb-sample-btn")!.addEventListener("click", () => handlers.onDownloadSampleCsv());
   container.querySelector("#sb-cancel")!.addEventListener("click", () => {
     container.classList.remove("open");
     handlers.onCancel();

@@ -434,5 +434,30 @@ describe("Live Shift Commander Engine (all 5 real missions + multi-hop + sandbox
     expect(decodeReplayHash("#replay=!!!invalid!!!")).toBeNull();
     expect(decodeReplayHash("")).toBeNull();
   });
+
+  it("imports custom ward contact CSVs locally (episode rows + ping coalescing) and simulates outbreaks", async () => {
+    const { parseWardContactsCsv, SAMPLE_WARD_CSV } = await import("./ward.js");
+    const parsed = parseWardContactsCsv(SAMPLE_WARD_CSV);
+    expect(parsed.peopleCount).toBe(12);
+    expect(parsed.contactCount).toBe(15);
+
+    const csvWard = buildWard(parsed.wardJson);
+    const { outbreak, edges } = simulateCustomOutbreak(csvWard, 101, 0, 0.85, 7);
+    expect(outbreak.origin).toBe(101);
+    expect(edges.length).toBeGreaterThanOrEqual(1);
+
+    // SocioPatterns 5-col ping coalescing (t a b role_a role_b)
+    const pings = [
+      "1000 10 20 NUR PAT",
+      "1020 10 20 NUR PAT",
+      "1040 10 20 NUR PAT",
+      "5000 20 30 PAT MED",
+    ].join("\n");
+    const coalesced = parseWardContactsCsv(pings);
+    expect(coalesced.peopleCount).toBe(3);
+    expect(coalesced.contactCount).toBe(2); // first 3 pings merged into 1 episode!
+    expect(() => parseWardContactsCsv("")).toThrow();
+  });
 });
+
 

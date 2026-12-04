@@ -10,7 +10,7 @@
  */
 import "./design-system.css";
 import { DB } from "./db.js";
-import { buildWard, registerCustomOutbreakInWard } from "./ward.js";
+import { buildWard, parseWardContactsCsv, registerCustomOutbreakInWard, SAMPLE_WARD_CSV } from "./ward.js";
 import { WardScene } from "./scene/index.js";
 import {
   GameHUD,
@@ -70,14 +70,14 @@ interface AppCtx {
   realWardJson: WardJson;
   realWard: Ward;
   ward: Ward;
-  wardMode: "real" | "tutorial" | "mega";
+  wardMode: "real" | "tutorial" | "mega" | "csv";
   db: DB;
   sceneMount: HTMLElement;
   scene: WardScene;
   hud: GameHUD;
   catalogue: MissionMeta[];
   state: GameState | null;
-  sandbox: { active: boolean; dayIdx: number; beta: number };
+  sandbox: { active: boolean; dayIdx: number; beta: number; csvLabel: string | null; csvError: string | null };
   bootTiming: { timeTo3dMs: number; wardFetchMs: number; wardFromCache: boolean };
   lastTickMs: number;
   busy: boolean;
@@ -249,7 +249,7 @@ async function boot() {
     hud,
     catalogue,
     state: null,
-    sandbox: { active: false, dayIdx: 1, beta: 0.32 },
+    sandbox: { active: false, dayIdx: 1, beta: 0.32, csvLabel: null, csvError: null },
     bootTiming: { timeTo3dMs, wardFetchMs: Math.round(fetchMs), wardFromCache: fromCache },
     lastTickMs: performance.now(),
     busy: false,
@@ -353,6 +353,8 @@ function openSandboxMode() {
   if (!app) return;
   app.state = null;
   app.sandbox.active = true;
+  app.sandbox.csvLabel = app.wardMode === "csv" ? app.sandbox.csvLabel : null;
+  app.sandbox.csvError = null;
   app.hud.setVisible(false);
   app.scene.setSandboxPicking(true, SANDBOX_PREVIEW_T[app.sandbox.dayIdx]);
   const bar = document.getElementById("sandbox-bar")!;
@@ -372,6 +374,40 @@ function openSandboxMode() {
         app.sandbox.beta = beta;
         refreshBar();
       },
+      onUploadCsv: async (text, filename) => {
+        if (!app || app.busy) return;
+        app.busy = true;
+        try {
+          const parsed = parseWardContactsCsv(text);
+          const csvWard = buildWard(parsed.wardJson);
+          await app.db.loadWard(parsed.wardJson);
+          app.scene.dispose();
+          app.ward = csvWard;
+          app.wardMode = "csv";
+          app.scene = new WardScene(app.sceneMount, csvWard);
+          bindSceneCallbacks(app);
+          const minT = csvWard.contacts[0]?.start ?? 28_800;
+          app.scene.setSandboxPicking(true, minT + 1_800);
+          app.sandbox.csvLabel = `Loaded ${filename} (${parsed.peopleCount} people · ${parsed.contactCount} contacts locally in Relate WASM)`;
+          app.sandbox.csvError = null;
+          sfx.playCard();
+        } catch (err) {
+          app.sandbox.csvError = err instanceof Error ? err.message : "Could not parse CSV.";
+        } finally {
+          app.busy = false;
+          refreshBar();
+        }
+      },
+      onDownloadSampleCsv: () => {
+        sfx.playCard();
+        const blob = new Blob([SAMPLE_WARD_CSV], { type: "text/csv;charset=utf-8" });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = "sample-ward-contacts.csv";
+        a.click();
+        URL.revokeObjectURL(url);
+      },
       onCancel: () => openMissionSelect(),
     });
   };
@@ -386,9 +422,17 @@ async function launchCustomSandbox(personId: number) {
     document.getElementById("sandbox-bar")!.classList.remove("open");
     app.scene.setSandboxPicking(false);
 
-    const t0 = SANDBOX_DAY_T[app.sandbox.dayIdx];
+    let t0 = SANDBOX_DAY_T[app.sandbox.dayIdx];
+    let beta = app.sandbox.beta;
+    if (app.wardMode === "csv") {
+      // Anchor t0 before Patient Zero's earliest contact in the uploaded CSV so chains propagate immediately
+      const personContacts = app.ward.adj.get(personId) ?? [];
+      const firstT = personContacts[0]?.start ?? app.ward.contacts[0]?.start ?? 28_800;
+      t0 = Math.max(0, firstT - LATENT_S);
+      beta = Math.max(beta, 0.55);
+    }
     const seed = (personId * 31 + app.sandbox.dayIdx * 7) % 997;
-    const { outbreak, edges } = simulateCustomOutbreak(app.ward, personId, t0, app.sandbox.beta, seed);
+    const { outbreak, edges } = simulateCustomOutbreak(app.ward, personId, t0, beta, seed);
 
     registerCustomOutbreakInWard(app.ward, outbreak, edges);
     await app.db.registerCustomOutbreak(outbreak, edges);
