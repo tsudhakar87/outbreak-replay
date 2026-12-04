@@ -15,7 +15,27 @@ import { CharacterLayer, type HighlightKind } from "./characters.js";
 import { OverlayLayer } from "./overlays.js";
 import type { GameState, Ward } from "../types.js";
 
-const BG_NAVY = 0x131d33;
+const BG_HOSPITAL = 0xe4ede9;
+const HERO_CAM_POS = new THREE.Vector3(-17.5, 33.5, 36.5);
+const HERO_CAM_TGT = new THREE.Vector3(0, 0, 1.4);
+
+interface IntroDroplet {
+  mesh: THREE.Mesh;
+  vel: THREE.Vector3;
+  delay: number;
+}
+
+interface IntroState {
+  active: boolean;
+  elapsed: number;
+  nurseId: number;
+  nursePos: THREE.Vector3;
+  modalRevealed: boolean;
+  onRevealModal: () => void;
+  fxGroup: THREE.Group;
+  droplets: IntroDroplet[];
+  rings: THREE.Mesh[];
+}
 
 export class WardScene {
   private renderer: THREE.WebGLRenderer;
@@ -39,6 +59,7 @@ export class WardScene {
   private sandboxPicking = false;
   private sandboxTime = 178_000;
   private idleTime = 180_000; // ambient background playback during mission select
+  private intro: IntroState | null = null;
 
   onPersonClick: ((id: number) => void) | null = null;
   onBackgroundClick: (() => void) | null = null;
@@ -48,14 +69,14 @@ export class WardScene {
     this.ward = ward;
     this.choreo = buildChoreography(ward);
 
-    // Renderer with warm tone mapping & soft shadows
+    // Renderer with crisp daylight tone mapping & soft shadows
     this.renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: "high-performance" });
     this.renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
-    this.renderer.setClearColor(BG_NAVY);
+    this.renderer.setClearColor(BG_HOSPITAL);
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.08;
+    this.renderer.toneMappingExposure = 1.05;
     this.renderer.domElement.style.cssText = "width:100%;height:100%;display:block;";
     mount.appendChild(this.renderer.domElement);
 
@@ -66,12 +87,12 @@ export class WardScene {
     const w = mount.clientWidth || 1280;
     const h = mount.clientHeight || 720;
     this.camera = new THREE.PerspectiveCamera(32, w / h, 0.5, 220);
-    this.camera.position.set(-17.5, 33.5, 36.5);
-    this.camera.lookAt(0, 0, 1.4);
+    this.camera.position.copy(HERO_CAM_POS);
+    this.camera.lookAt(HERO_CAM_TGT);
 
     // Smooth OrbitControls (zoom, pan, gentle angle tilt)
     this.controls = new OrbitControls(this.camera, this.renderer.domElement);
-    this.controls.target.set(0, 0, 1.4);
+    this.controls.target.copy(HERO_CAM_TGT);
     this.controls.enableDamping = true;
     this.controls.dampingFactor = 0.08;
     this.controls.minDistance = 18;
@@ -79,11 +100,11 @@ export class WardScene {
     this.controls.minPolarAngle = Math.PI * 0.14;
     this.controls.maxPolarAngle = Math.PI * 0.42;
 
-    // Warm sunlit 3-point studio lighting
-    const hemi = new THREE.HemisphereLight(0xfff5e4, 0x263554, 0.85);
+    // Bright sunlit hospital daylight 3-point studio lighting
+    const hemi = new THREE.HemisphereLight(0xfffdf8, 0xc3d6ce, 1.08);
     this.scene.add(hemi);
 
-    const sun = new THREE.DirectionalLight(0xffefd2, 1.35);
+    const sun = new THREE.DirectionalLight(0xfff4e2, 1.24);
     sun.position.set(16, 30, 14);
     sun.castShadow = true;
     sun.shadow.mapSize.set(1024, 1024);
@@ -96,8 +117,8 @@ export class WardScene {
     sun.shadow.bias = -0.0005;
     this.scene.add(sun);
 
-    // Cool sky fill so shadows stay soft indigo instead of muddy black
-    const fill = new THREE.DirectionalLight(0x88b4e6, 0.42);
+    // Soft cool skylight fill so shadows stay crisp clinical teal-grey
+    const fill = new THREE.DirectionalLight(0xb2d8e4, 0.42);
     fill.position.set(-18, 16, -12);
     this.scene.add(fill);
 
@@ -136,6 +157,115 @@ export class WardScene {
     this._animate();
   }
 
+  /**
+   * Play the opening cinematic sequence:
+   *   0.0–1.45 s: Tight close-up on a nurse coughing (head/arm cough pose + aerosol droplets + contagion rings)
+   *   1.45–2.95 s: Smooth zoom-out to full sunlit hospital overview as staff & patients zip around sped-up
+   *   2.75 s+: Invokes onRevealModal() to smoothly fade in the Cases modal over the bustling ward
+   */
+  playOpeningIntro(onRevealModal: () => void): void {
+    this.skipIntro(false);
+    // Pick the most unobstructed Nurse in the open ward corridor so her face & cough read clearly
+    const initFrame = computeWardFrame(this.ward, this.choreo, this.idleTime, new Map(), new Set());
+    const nurses = this.ward.people.filter(p => p.role === "NUR" && initFrame.poses.has(p.id));
+    let nurseId = nurses[0]?.id ?? this.ward.people[0].id;
+    let bestScore = -Infinity;
+    for (const n of nurses) {
+      const np = initFrame.poses.get(n.id)!;
+      let minDist = 99;
+      for (const [oid, op] of initFrame.poses) {
+        if (oid === n.id) continue;
+        const d = Math.hypot(op.x - np.x, op.z - np.z);
+        if (d < minDist) minDist = d;
+      }
+      // Prefer open floor (z > -2) and high clearance from neighbors
+      const score = minDist * 3 - Math.abs(np.x + 2) * 0.25 - Math.abs(np.z - 2) * 0.25;
+      if (score > bestScore) { bestScore = score; nurseId = n.id; }
+    }
+    const pose = initFrame.poses.get(nurseId);
+    const nursePos = pose ? new THREE.Vector3(pose.x, 0, pose.z) : new THREE.Vector3(-4, 0, 1);
+    if (pose) {
+      // Face her toward the intro camera (-3.2, +5.2) so her face, cap & cough pose shine!
+      initFrame.poses.set(nurseId, { ...pose, facing: Math.atan2(-3.2, 5.2) });
+    }
+
+    // Snap characters so the nurse is immediately framed
+    this.characters.setTargets(initFrame.poses, new Map([[nurseId, "positive"]]), true);
+    this.controls.enabled = false;
+
+    const fxGroup = new THREE.Group();
+    const dropGeo = new THREE.IcosahedronGeometry(0.085, 0);
+    const droplets: IntroDroplet[] = [];
+    for (let i = 0; i < 8; i++) {
+      const mat = new THREE.MeshBasicMaterial({ color: i % 2 === 0 ? 0xc9373d : 0xf07c74, transparent: true, opacity: 0 });
+      const mesh = new THREE.Mesh(dropGeo, mat);
+      mesh.visible = false;
+      fxGroup.add(mesh);
+      const angle = (i - 3.5) * 0.24;
+      droplets.push({
+        mesh,
+        vel: new THREE.Vector3(Math.sin(angle) * 1.45, 0.35 + (i % 3) * 0.22, Math.cos(angle) * 1.65),
+        delay: (i % 4) * 0.04,
+      });
+    }
+
+    const ringGeo = new THREE.RingGeometry(0.45, 0.62, 28);
+    const rings: THREE.Mesh[] = [];
+    for (let i = 0; i < 2; i++) {
+      const rMat = new THREE.MeshBasicMaterial({
+        color: 0xc9373d,
+        transparent: true,
+        opacity: 0,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      });
+      const rMesh = new THREE.Mesh(ringGeo, rMat);
+      rMesh.rotation.x = -Math.PI / 2;
+      rMesh.position.set(nursePos.x, 0.08, nursePos.z);
+      fxGroup.add(rMesh);
+      rings.push(rMesh);
+    }
+    this.scene.add(fxGroup);
+
+    this.intro = {
+      active: true,
+      elapsed: 0,
+      nurseId,
+      nursePos,
+      modalRevealed: false,
+      onRevealModal,
+      fxGroup,
+      droplets,
+      rings,
+    };
+
+    // Start tightly framed on the nurse
+    this.camera.position.set(nursePos.x - 3.2, 3.6, nursePos.z + 5.2);
+    this.controls.target.set(nursePos.x, 0.95, nursePos.z);
+    this.camera.lookAt(this.controls.target);
+  }
+
+  /** Immediately end the opening cinematic, reset camera to hero overview, and reveal modal if pending. */
+  skipIntro(triggerModal = true): void {
+    if (!this.intro) return;
+    const { fxGroup, onRevealModal, modalRevealed } = this.intro;
+    this.scene.remove(fxGroup);
+    fxGroup.traverse(o => {
+      if (o instanceof THREE.Mesh) {
+        o.geometry.dispose();
+        (o.material as THREE.Material).dispose();
+      }
+    });
+    this.characters.setCoughing(null, 0);
+    this.pinsEl.innerHTML = "";
+    this.controls.enabled = true;
+    this.intro = null;
+    this.resetCamera();
+    if (triggerModal && !modalRevealed) {
+      onRevealModal();
+    }
+  }
+
   /** Enable or disable Custom Patient Zero picking mode on the live 3D ward. */
   setSandboxPicking(active: boolean, previewT = 178_000): void {
     this.sandboxPicking = active;
@@ -155,7 +285,10 @@ export class WardScene {
   /** Sync 3D ward to the current GameState (snap=true on mission start or big scrubs). */
   sync(state: GameState | null, snap = false): void {
     this.state = state;
-    if (state) this.sandboxPicking = false;
+    if (state) {
+      this.sandboxPicking = false;
+      this.skipIntro(false);
+    }
     if (!state) {
       this.overlays.clear();
       if (!this.sandboxPicking) this.pinsEl.innerHTML = "";
@@ -225,8 +358,8 @@ export class WardScene {
 
   /** Smoothly reset camera to the hero isometric framing. */
   resetCamera(): void {
-    this.camera.position.set(-17.5, 33.5, 36.5);
-    this.controls.target.set(0, 0, 1.4);
+    this.camera.position.copy(HERO_CAM_POS);
+    this.controls.target.copy(HERO_CAM_TGT);
     this.controls.update();
   }
 
@@ -237,10 +370,98 @@ export class WardScene {
     this.lastPerf = now;
     const timeSec = now / 1000;
 
-    if (!this.state) {
+    if (this.intro && this.intro.active) {
+      const intro = this.intro;
+      intro.elapsed += dt;
+      const el = intro.elapsed;
+      const easeInOut = (u: number) => (u < 0.5 ? 4 * u * u * u : 1 - Math.pow(-2 * u + 2, 3) / 2);
+
+      const closePos = new THREE.Vector3(intro.nursePos.x - 3.2, 3.6, intro.nursePos.z + 5.2);
+      const closeTgt = new THREE.Vector3(intro.nursePos.x, 0.95, intro.nursePos.z);
+
+      if (el < 1.45) {
+        // Beat 1: Tight close-up on the Nurse coughing twice!
+        const pulse1 = Math.max(0, 1 - Math.abs(el - 0.35) / 0.22);
+        const pulse2 = Math.max(0, 1 - Math.abs(el - 0.95) / 0.22);
+        const coughAmt = Math.max(pulse1, pulse2);
+        this.characters.setCoughing(intro.nurseId, coughAmt);
+
+        // Animate aerosol droplets bursting from her mouth on each cough
+        const activeBurst = el < 0.72 ? el - 0.22 : el - 0.82;
+        for (const d of intro.droplets) {
+          const bt = activeBurst - d.delay;
+          if (bt > 0 && bt < 0.55) {
+            d.mesh.visible = true;
+            d.mesh.position.set(
+              intro.nursePos.x + d.vel.x * bt,
+              1.18 + d.vel.y * bt - 0.65 * bt * bt,
+              intro.nursePos.z + 0.18 + d.vel.z * bt,
+            );
+            d.mesh.scale.setScalar(1 + bt * 1.4);
+            (d.mesh.material as THREE.MeshBasicMaterial).opacity = Math.max(0, 0.9 * (1 - bt / 0.55));
+          } else {
+            d.mesh.visible = false;
+          }
+        }
+        // Expanding floor contagion rings
+        intro.rings.forEach((ring, idx) => {
+          const rt = el - (idx === 0 ? 0.24 : 0.84);
+          if (rt > 0 && rt < 0.9) {
+            ring.visible = true;
+            ring.scale.setScalar(1 + rt * 4.2);
+            (ring.material as THREE.MeshBasicMaterial).opacity = Math.max(0, 0.65 * (1 - rt / 0.9));
+          } else {
+            ring.visible = false;
+          }
+        });
+
+        // Subtle push-in during close-up
+        const drift = Math.min(1, el / 1.45);
+        this.camera.position.set(closePos.x + drift * 0.35, closePos.y - drift * 0.18, closePos.z - drift * 0.35);
+        this.controls.target.copy(closeTgt);
+        this.camera.lookAt(closeTgt);
+
+        // Project sharp clinical "COUGH" tag next to her
+        const rect = this.renderer.domElement.getBoundingClientRect();
+        const wp = new THREE.Vector3(intro.nursePos.x, 1.85, intro.nursePos.z).project(this.camera);
+        if (wp.z <= 1 && el >= 0.2) {
+          const px = Math.round((wp.x * 0.5 + 0.5) * rect.width);
+          const py = Math.round((-wp.y * 0.5 + 0.5) * rect.height);
+          this.pinsEl.innerHTML = `<div class="scene-pin" style="left:${px}px;top:${py}px"><div class="pin pin-positive">∗ COUGH · NURSE #${intro.nurseId}</div></div>`;
+        }
+      } else {
+        // Beat 2: Smooth zoom-out to full sunlit hospital + SPED-UP walking polys!
+        this.characters.setCoughing(null, 0);
+        for (const d of intro.droplets) d.mesh.visible = false;
+        for (const r of intro.rings) r.visible = false;
+        if (this.pinsEl.innerHTML !== "") this.pinsEl.innerHTML = "";
+
+        const zoomU = Math.min(1, (el - 1.45) / 1.5);
+        const k = easeInOut(zoomU);
+        this.camera.position.lerpVectors(closePos, HERO_CAM_POS, k);
+        this.controls.target.lerpVectors(closeTgt, HERO_CAM_TGT, k);
+        this.camera.lookAt(this.controls.target);
+
+        // Sped-up time-lapse choreography (~1600 sim-s / real-s) so polys visibly hustle around!
+        this.idleTime = 178_000 + (((this.idleTime - 178_000) + dt * 1_600) % 16_000);
+        const f = computeWardFrame(this.ward, this.choreo, this.idleTime, new Map(), new Set());
+        this.characters.setTargets(f.poses, new Map(), false);
+
+        // Beat 3: Smoothly fade in Cases modal as camera settles
+        if (el >= 2.75 && !intro.modalRevealed) {
+          intro.modalRevealed = true;
+          intro.onRevealModal();
+        }
+        if (el >= 3.15) {
+          this.skipIntro(false);
+        }
+      }
+      this.diorama.setQuarantineActive(false, timeSec);
+    } else if (!this.state) {
+      // Gentle lively ambient playback behind Mission Select
       const tShow = this.sandboxPicking
         ? this.sandboxTime
-        : 178_000 + ((timeSec * 300) % 12_000);
+        : 178_000 + (((this.idleTime - 178_000) + dt * 900) % 16_000);
       this.idleTime = tShow;
       const f = computeWardFrame(this.ward, this.choreo, tShow, new Map(), new Set());
       this.characters.setTargets(f.poses, new Map(), false);
@@ -252,7 +473,7 @@ export class WardScene {
     }
 
     this.characters.update(dt, timeSec);
-    this.controls.update();
+    if (!this.intro) this.controls.update();
     this.renderer.render(this.scene, this.camera);
 
     const rect = this.renderer.domElement.getBoundingClientRect();
