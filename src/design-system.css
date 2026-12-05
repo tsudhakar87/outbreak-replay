@@ -818,7 +818,7 @@ textarea:focus-visible {
 }
 .dataset-tooltip {
   position: fixed; z-index: 50;
-  width: 344px; max-width: calc(100vw - 24px);
+  width: 372px; max-width: calc(100vw - 24px);
   background: var(--surface); border: 1.5px solid var(--border-hi);
   border-left: 3px solid var(--cyan);
   border-radius: var(--r-sm); padding: 11px 13px;
@@ -855,6 +855,11 @@ textarea:focus-visible {
   font-size: 11px; color: var(--muted); line-height: 1.45;
 }
 .dt-cite strong { color: var(--ink); font-weight: 600; }
+.dt-cite code {
+  font-family: var(--font-mono); font-size: 10px; color: var(--ink-soft);
+  background: var(--surface-hi); border: 1px solid var(--border-subtle);
+  border-radius: 2px; padding: 0 3px;
+}
 .dt-links {
   display: flex; align-items: center; gap: 10px; padding-top: 2px;
   border-top: 1px solid var(--border-subtle);

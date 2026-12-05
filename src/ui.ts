@@ -1067,7 +1067,7 @@ export function renderMissionSelect(
       <div class="ms-header">
         <h1 class="ms-title">OUTBREAK <span>REPLAY</span></h1>
         <div class="ms-sub">
-          Trace time-ordered contact chains, swab suspects, and quarantine super-spreaders — powered in-browser by <strong>@relate/relate-wasm</strong>.
+          Simulate outbreaks across real hospital proximity data, trace time-ordered contact chains, and isolate super-spreaders — powered in-browser by <strong>@relate/relate-wasm</strong>.
         </div>
       </div>
 
@@ -1122,6 +1122,9 @@ export function renderMissionSelect(
       <div class="dt-stats">
         75 participants (29 patients · 27 nurses · 11 doctors · 8 admins)<br/>
         32,424 proximity pings (20 s intervals) → 14,037 [:CONTACT] edges over 96 h stored in data/ward.rl
+      </div>
+      <div class="dt-cite">
+        <strong>How outbreaks are simulated:</strong> The sensor log records real face-to-face proximity—not an actual clinical outbreak. To imitate hospital spread, we seed a Patient Zero at timestamp <em>t₀</em> and replay a seeded SEIR cascade strictly along real <code>[:CONTACT]</code> timestamps: each infected person incubates for <strong>10 h</strong> before becoming contagious, then transmits per subsequent real contact with probability <em>β</em> (0.20–0.45). Isolating a carrier prunes their downstream <code>[:INFECTED]</code> tree to measure exact averted cases.
       </div>
       <div class="dt-cite">
         <strong>Citation:</strong> Vanhems P, Barrat A, Cattuto C, Pinton J-F, Khanafer N, et al. (2013).
